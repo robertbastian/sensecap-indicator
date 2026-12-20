@@ -1,17 +1,6 @@
-[build]
-target = "xtensa-esp32s3-none-elf"
-
 [target.xtensa-esp32s3-none-elf]
 rustflags = [
   "-C", "link-arg=-Wl,-Tlinkall.x",
   "-C", "link-arg=-nostartfiles",
   "-C", "link-arg=-Wl,--no-warn-rwx-segments",
 ]
-
-[env]
-# The LCD is refreshed from a frame buffer in PSRAM, which longer cache lines
-# read in fewer bus transactions (as ESP-IDF recommends for RGB panels).
-ESP_HAL_CONFIG_DATA_CACHE_LINE_SIZE = "64B"
-
-[unstable]
-build-std = ["core", "alloc"]

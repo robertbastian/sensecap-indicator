@@ -14,7 +14,7 @@ pub struct Rp2040 {
 impl Rp2040 {
     pub fn new(
         reset: PxOutput,
-        uart: peripherals::UART0<'static>,
+        uart: peripherals::UART1<'static>,
         rx: peripherals::GPIO20<'static>,
         tx: peripherals::GPIO19<'static>,
     ) -> Self {

@@ -104,7 +104,7 @@ pub fn init() -> Board {
         wifi: peripherals.WIFI,
         rp2040: rp2040::Rp2040::new(
             px.io1_0.into_output().unwrap(),
-            peripherals.UART0,
+            peripherals.UART1,
             peripherals.GPIO20,
             peripherals.GPIO19,
         ),

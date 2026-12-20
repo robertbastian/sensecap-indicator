@@ -1,23 +1,10 @@
-# sensecap-indicator-esp32
+# sensecap-indicator
 
-Board support crate for the Seeed Studio SenseCAP Indicator D1 (ESP32-S3).
+Board support crates for the Seeed Studio SenseCAP Indicator D1:
 
-## Demo
+- [`esp32/`](esp32/) — `sensecap-indicator-esp32`: ESP32-S3 (480×480 ST7701S LCD, backlight, button, RTC clock, PCA9555 expander, UART to RP2040)
+- [`rp2040/`](rp2040/) — `sensecap-indicator-rp2040`: RP2040 co-processor (UART to ESP32-S3, AHT20 / SCD41 / SGP40 sensors, PWM buzzer, microSD card, Grove ADC)
 
-![SenseCAP Indicator D1 running the demo example](demo.jpg)
+## License
 
-```sh
-WIFI_SSID=… WIFI_PASSWORD=… cargo espflash flash --example demo --features lcd --release --monitor -s 8mb
-```
-
-## Restoring the stock firmware
-
-The original factory ESP32-S3 firmware (`Default_Factory_Firmware_ESP32-S3_v1.0.0.bin`) is hosted on Seeed's GitHub releases:
-
-https://github.com/Seeed-Solution/SenseCAP_Indicator_ESP32/releases/download/v1.0.0/Default_Factory_Firmware_ESP32-S3_v1.0.0.bin
-
-To flash it back:
-
-```sh
-espflash write-bin 0x0 Default_Factory_Firmware_ESP32-S3_v1.0.0.bin
-```
+MIT
