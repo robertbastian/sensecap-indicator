@@ -1,0 +1,53 @@
+[package]
+name = "sensecap-indicator-rp2040"
+version = "0.1.0"
+edition = "2024"
+description = "Board support for the SenseCAP Indicator D1 (RP2040)"
+license = "MIT"
+repository = "https://github.com/robertbastian/sensecap-indicator"
+readme = "README.md"
+keywords = ["sensecap", "rp2040", "bsp", "embedded", "no-std"]
+categories = ["embedded", "hardware-support", "no-std"]
+exclude = [".cargo/"]
+
+[dependencies]
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+embassy-futures = "0.1"
+embassy-rp = { version = "0.10", features = [
+    "rp2040",
+    "critical-section-impl",
+    "time-driver",
+    "boot2-w25q080",
+] }
+embassy-time = "0.5"
+embassy-usb = "0.6"
+embedded-aht20 = "0.3"
+embedded-hal = "1"
+embedded-hal-async = "1"
+embedded-hal-bus = "0.3"
+embedded-io-async = "0.7"
+embedded-sdmmc = "0.10"
+gas-index-algorithm = "0.1"
+portable-atomic = { version = "1", features = ["critical-section"] }
+scd4x = "0.6"
+sgp40 = { version = "1", default-features = false }
+static_cell = "2"
+
+[dev-dependencies]
+embassy-executor = { version = "0.10", features = [
+    "platform-cortex-m",
+    "executor-thread",
+] }
+panic-halt = "1"
+
+[lib]
+test = false
+doctest = false
+bench = false
+
+[profile.release]
+panic = "abort"
+debug = true
+lto = true
+codegen-units = 1
