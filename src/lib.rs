@@ -6,6 +6,9 @@
 
 extern crate alloc;
 
+// Provides the `dram2_seg` linker script needed by `#[esp_hal::ram(reclaimed)]`.
+use esp_bootloader_esp_idf as _;
+
 use esp_hal::i2c::master::I2c;
 use esp_hal::rtc_cntl::Rtc;
 use esp_hal::xtensa_lx::singleton;

@@ -1,6 +1,6 @@
 [package]
 name = "sensecap-indicator-esp32"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Board support for the SenseCAP Indicator D1 (ESP32-S3)"
 license = "MIT"
@@ -11,8 +11,6 @@ categories = ["embedded", "hardware-support", "no-std"]
 exclude = [".cargo/", "rust-toolchain.toml", "demo.jpg"]
 
 [features]
-# The BSP's messages, through `log`. The firmware installs the logger.
-log = ["dep:log"]
 # `Lcd`, which drives the panel and is an embedded-graphics `DrawTarget`.
 lcd = ["dep:embedded-graphics"]
 
@@ -31,8 +29,6 @@ portable-atomic = { version = "1.11", default-features = false, features = ["fal
 
 embedded-graphics = { version = "0.8", optional = true }
 
-log = { version = "0.4", optional = true }
-
 [dev-dependencies]
 embassy-executor = { version = "0.10", features = ["nightly"] }
 embassy-net = { version = "0.9", features = ["dhcpv4", "tcp", "dns"] }
@@ -45,7 +41,7 @@ log = "0.4.27"
 
 [[example]]
 name = "demo"
-required-features = ["lcd", "log"]
+required-features = ["lcd"]
 
 [lib]
 test = false
