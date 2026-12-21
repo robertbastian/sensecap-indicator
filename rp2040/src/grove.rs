@@ -1,8 +1,8 @@
+use embassy_rp::Peri;
 use embassy_rp::adc::{Adc, Async, Channel, Config, Error, InterruptHandler};
 use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::Pull;
 use embassy_rp::peripherals::{ADC, PIN_26, PIN_27};
-use embassy_rp::Peri;
 
 bind_interrupts!(struct Irqs {
     ADC_IRQ_FIFO => InterruptHandler;

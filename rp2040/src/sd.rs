@@ -1,8 +1,8 @@
 use core::ops::{Deref, DerefMut};
+use embassy_rp::Peri;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::{PIN_10, PIN_11, PIN_12, PIN_13, SPI1};
 use embassy_rp::spi::{Blocking, Config, Spi};
-use embassy_rp::Peri;
 use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
 

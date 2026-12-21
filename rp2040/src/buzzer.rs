@@ -1,6 +1,6 @@
+use embassy_rp::Peri;
 use embassy_rp::peripherals::{PIN_19, PWM_SLICE1};
 use embassy_rp::pwm::{Config, Pwm, SetDutyCycle};
-use embassy_rp::Peri;
 use embassy_time::{Duration, Timer};
 
 /// Passive piezo buzzer on GPIO19 (PWM slice 1, channel B).

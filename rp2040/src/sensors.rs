@@ -1,8 +1,8 @@
 use core::cell::RefCell;
+use embassy_rp::Peri;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::i2c::{self, Blocking, Config, I2c};
 use embassy_rp::peripherals::{I2C0, PIN_18, PIN_20, PIN_21};
-use embassy_rp::Peri;
 use embassy_time::Delay;
 use embedded_aht20::{Aht20, DEFAULT_I2C_ADDRESS as AHT20_ADDR};
 use embedded_hal_bus::i2c::RefCellDevice;
@@ -152,7 +152,10 @@ impl Sensors {
 
     /// Measures the SGP40 raw signal (optionally compensated with
     /// `(temperature_c, humidity_percent)`) and updates the VOC gas index.
-    pub fn read_sgp40(&mut self, compensation: Option<(f32, f32)>) -> Result<Sgp40Reading, Sgp40Error> {
+    pub fn read_sgp40(
+        &mut self,
+        compensation: Option<(f32, f32)>,
+    ) -> Result<Sgp40Reading, Sgp40Error> {
         let raw = match compensation {
             Some((temp_c, rh_pct)) => {
                 // `sgp40::measure_raw_with_rht` takes milli-percent RH (u16) and milli-°C (i16).

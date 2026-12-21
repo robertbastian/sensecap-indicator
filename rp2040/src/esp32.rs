@@ -1,8 +1,10 @@
 use core::ops::{Deref, DerefMut};
+use embassy_rp::Peri;
 use embassy_rp::bind_interrupts;
 use embassy_rp::peripherals::{PIN_16, PIN_17, UART0};
-use embassy_rp::uart::{BufferedInterruptHandler, BufferedUart, BufferedUartRx, BufferedUartTx, Config};
-use embassy_rp::Peri;
+use embassy_rp::uart::{
+    BufferedInterruptHandler, BufferedUart, BufferedUartRx, BufferedUartTx, Config,
+};
 use static_cell::StaticCell;
 
 bind_interrupts!(struct Irqs {
