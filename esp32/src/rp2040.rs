@@ -1,9 +1,14 @@
 use esp_hal::{
     peripherals,
-    uart::{ClockSource, Config, DataBits, Parity, StopBits, Uart},
+    uart::{ClockSource, Config, DataBits, Parity, StopBits, Uart, UartRx, UartTx},
 };
 
 use super::PxOutput;
+
+/// Transmit half of [`Rp2040`].
+pub type Rp2040Tx = UartTx<'static, esp_hal::Async>;
+/// Receive half of [`Rp2040`].
+pub type Rp2040Rx = UartRx<'static, esp_hal::Async>;
 
 /// The connection to the RP2040.
 pub struct Rp2040 {
@@ -40,6 +45,12 @@ impl Rp2040 {
     pub fn reset(&mut self) {
         self.reset.set_low().unwrap();
         self.reset.set_high().unwrap();
+    }
+
+    /// Splits the UART into independent transmit and receive halves.
+    pub fn split(self) -> (Rp2040Tx, Rp2040Rx) {
+        let (rx, tx) = self.uart.split();
+        (tx, rx)
     }
 }
 
