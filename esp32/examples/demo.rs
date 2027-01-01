@@ -8,7 +8,7 @@
 //!
 //! Run with:
 //! ```sh
-//! WIFI_SSID=... WIFI_PASSWORD=... cargo espflash flash --example demo --features lcd --release --monitor -s 8mb
+//! WIFI_SSID=... WIFI_PASSWORD=... cargo run --example demo --features lcd --release
 //! ```
 
 #![no_std]
