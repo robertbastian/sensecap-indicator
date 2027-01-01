@@ -23,9 +23,9 @@ pub use clock::Clock;
 pub use lcd::Lcd;
 pub use touch::Touch;
 
-type PortExpanderPin<'a, 'b, M> = port_expander::Pin<
+type PortExpanderPin<'a, 'b> = port_expander::Pin<
     'a,
-    M,
+    port_expander::mode::Input,
     core::cell::RefCell<
         port_expander::dev::pca9555::Driver<&'b mut I2c<'static, esp_hal::Blocking>>,
     >,

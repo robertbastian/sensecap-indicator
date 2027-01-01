@@ -7,7 +7,7 @@ use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use esp_hal::dma::{DmaDescriptor, DmaTxBuffer, Owner, Preparation};
-use esp_hal::gpio::{Level, Output, OutputConfig};
+use esp_hal::gpio::{Level, NoPin, Output, OutputConfig};
 use esp_hal::interrupt::Priority;
 use esp_hal::lcd_cam::lcd::dpi::{Config as DpiConfig, Dpi, Format, FrameTiming};
 use esp_hal::lcd_cam::lcd::{ClockMode, Phase, Polarity};
@@ -15,6 +15,7 @@ use esp_hal::lcd_cam::{LcdCam, LcdDmaTxChannel};
 use esp_hal::peripherals::{self, Interrupt};
 use esp_hal::time::Rate;
 use esp_hal::{handler, ram};
+use st7701::{St7701, UnwrapPin, sequences};
 
 pub use esp_hal::lcd_cam::lcd::dpi::ConfigError;
 
@@ -329,163 +330,6 @@ fn on_vsync() {
     }
 }
 
-/// ST7701S 3-wire SPI (9-bit words: D/C bit + 8 data bits, MSB first, mode 3).
-struct ThreeWireSpiBitBang<'a, 'b> {
-    cs: PortExpanderPin<'a, 'b, port_expander::mode::Output>,
-    clk: Output<'static>,
-    sdo: Output<'static>,
-    delay: esp_hal::delay::Delay,
-}
-
-impl ThreeWireSpiBitBang<'_, '_> {
-    fn send_bit(&mut self, bit: bool) {
-        self.sdo.set_level(Level::from(bit));
-        // Panel samples on the rising edge
-        self.clk.set_low();
-        self.delay.delay_micros(10);
-        self.clk.set_high();
-        self.delay.delay_micros(10);
-    }
-
-    fn send_word(&mut self, is_data: bool, byte: u8) {
-        self.send_bit(is_data);
-        for i in 0..8 {
-            self.send_bit(byte & (0x80 >> i) != 0);
-        }
-    }
-
-    /// Sends one command with its parameters, framed by CS so that a
-    /// glitch can't desynchronise the 9-bit framing for the rest of the sequence.
-    fn write(&mut self, command: u8, data: &[u8]) {
-        self.cs.set_low().unwrap();
-        self.send_word(false, command);
-        for &d in data {
-            self.send_word(true, d);
-        }
-        self.cs.set_high().unwrap();
-    }
-}
-
-#[derive(Copy, Clone)]
-enum InitCmd {
-    Cmd(u8, &'static [u8]),
-    Delay(u32),
-}
-
-/// Init sequence for the SenseCAP Indicator panel, matching ESPHome's
-/// `SEEED-INDICATOR-D1` model (mipi_rgb/models/st7701s.py).
-const INIT: &[InitCmd] = &[
-    // Command2 BK0
-    InitCmd::Cmd(0xFF, &[0x77, 0x01, 0x00, 0x00, 0x10]),
-    // Display line setting: (0x3B + 1) * 8 = 480 lines
-    InitCmd::Cmd(0xC0, &[0x3B, 0x00]),
-    // Porch control: VBP = 13, VFP = 2
-    InitCmd::Cmd(0xC1, &[0x0D, 0x02]),
-    // Inversion selection & frame rate
-    InitCmd::Cmd(0xC2, &[0x31, 0x05]),
-    // Positive voltage gamma control
-    InitCmd::Cmd(
-        0xB0,
-        &[
-            0x00, 0x11, 0x18, 0x0E, 0x11, 0x06, 0x07, 0x08, 0x07, 0x22, 0x04, 0x12, 0x0F, 0xAA,
-            0x31, 0x18,
-        ],
-    ),
-    // Negative voltage gamma control
-    InitCmd::Cmd(
-        0xB1,
-        &[
-            0x00, 0x11, 0x19, 0x0E, 0x12, 0x07, 0x08, 0x08, 0x08, 0x22, 0x04, 0x11, 0x11, 0xA9,
-            0x32, 0x18,
-        ],
-    ),
-    // Command2 BK1
-    InitCmd::Cmd(0xFF, &[0x77, 0x01, 0x00, 0x00, 0x11]),
-    // Vop amplitude
-    InitCmd::Cmd(0xB0, &[0x60]),
-    // VCOM amplitude
-    InitCmd::Cmd(0xB1, &[0x32]),
-    // VGH voltage
-    InitCmd::Cmd(0xB2, &[0x07]),
-    // TEST command
-    InitCmd::Cmd(0xB3, &[0x80]),
-    // VGL voltage
-    InitCmd::Cmd(0xB5, &[0x49]),
-    // Power control 1
-    InitCmd::Cmd(0xB7, &[0x85]),
-    // Power control 2
-    InitCmd::Cmd(0xB8, &[0x21]),
-    // Source pre_drive timing set1
-    InitCmd::Cmd(0xC1, &[0x78]),
-    // Source pre_drive timing set2
-    InitCmd::Cmd(0xC2, &[0x78]),
-    // GIP (gate driver timing). Without these the panel never scans.
-    InitCmd::Cmd(0xE0, &[0x00, 0x1B, 0x02]),
-    InitCmd::Cmd(
-        0xE1,
-        &[
-            0x08, 0xA0, 0x00, 0x00, 0x07, 0xA0, 0x00, 0x00, 0x00, 0x44, 0x44,
-        ],
-    ),
-    InitCmd::Cmd(
-        0xE2,
-        &[
-            0x11, 0x11, 0x44, 0x44, 0xED, 0xA0, 0x00, 0x00, 0xEC, 0xA0, 0x00, 0x00,
-        ],
-    ),
-    InitCmd::Cmd(0xE3, &[0x00, 0x00, 0x11, 0x11]),
-    InitCmd::Cmd(0xE4, &[0x44, 0x44]),
-    InitCmd::Cmd(
-        0xE5,
-        &[
-            0x0A, 0xE9, 0xD8, 0xA0, 0x0C, 0xEB, 0xD8, 0xA0, 0x0E, 0xED, 0xD8, 0xA0, 0x10, 0xEF,
-            0xD8, 0xA0,
-        ],
-    ),
-    InitCmd::Cmd(0xE6, &[0x00, 0x00, 0x11, 0x11]),
-    InitCmd::Cmd(0xE7, &[0x44, 0x44]),
-    InitCmd::Cmd(
-        0xE8,
-        &[
-            0x09, 0xE8, 0xD8, 0xA0, 0x0B, 0xEA, 0xD8, 0xA0, 0x0D, 0xEC, 0xD8, 0xA0, 0x0F, 0xEE,
-            0xD8, 0xA0,
-        ],
-    ),
-    InitCmd::Cmd(0xEB, &[0x02, 0x00, 0xE4, 0xE4, 0x88, 0x00, 0x40]),
-    InitCmd::Cmd(0xEC, &[0x3C, 0x00]),
-    InitCmd::Cmd(
-        0xED,
-        &[
-            0xAB, 0x89, 0x76, 0x54, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x20, 0x45, 0x67,
-            0x98, 0xBA,
-        ],
-    ),
-    // Command2 BK3
-    InitCmd::Cmd(0xFF, &[0x77, 0x01, 0x00, 0x00, 0x13]),
-    InitCmd::Cmd(0xE5, &[0xE4]),
-    // Command2 BK0
-    InitCmd::Cmd(0xFF, &[0x77, 0x01, 0x00, 0x00, 0x10]),
-    // Color control
-    InitCmd::Cmd(0xCD, &[0x08]),
-    // Source direction control: SS = 1 (mirror x)
-    InitCmd::Cmd(0xC7, &[0x04]),
-    // Command2 off
-    InitCmd::Cmd(0xFF, &[0x77, 0x01, 0x00, 0x00, 0x00]),
-    // Memory data access control: ML = 1 (mirror y), RGB order
-    InitCmd::Cmd(0x36, &[0x10]),
-    // Interface pixel format: VIPF = 110 => 18 bit, as ESPHome uses for this board
-    // (the panel's colour LSBs aren't wired to the ESP32)
-    InitCmd::Cmd(0x3A, &[0x60]),
-    // Display inversion on
-    InitCmd::Cmd(0x21, &[]),
-    // Sleep out
-    InitCmd::Cmd(0x11, &[]),
-    InitCmd::Delay(120),
-    // Display on
-    InitCmd::Cmd(0x29, &[]),
-    InitCmd::Delay(20),
-];
-
 impl Peripherals {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -511,30 +355,26 @@ impl Peripherals {
         gpio17: peripherals::GPIO17<'static>,
         gpio18: peripherals::GPIO18<'static>,
         gpio21: peripherals::GPIO21<'static>,
-        cs: PortExpanderPin<port_expander::mode::Input>,
+        io0_4: PortExpanderPin,
         gpio41: peripherals::GPIO41<'static>,
         gpio48: peripherals::GPIO48<'static>,
     ) -> Self {
-        let delay = esp_hal::delay::Delay::new();
-
         let vsync = Output::new(gpio17, Level::High, OutputConfig::default());
 
-        {
-            let mut spi = ThreeWireSpiBitBang {
-                cs: cs.into_output_high().unwrap(),
-                // SPI mode 3: clock idles high
-                clk: Output::new(gpio41, Level::High, OutputConfig::default()),
-                sdo: Output::new(gpio48, Level::Low, OutputConfig::default()),
-                delay,
-            };
-
-            for cmd in INIT {
-                match *cmd {
-                    InitCmd::Cmd(cmd, data) => spi.write(cmd, data),
-                    InitCmd::Delay(millis) => spi.delay.delay_millis(millis),
-                }
-            }
-        }
+        St7701::new(
+            Output::new(gpio41, Level::Low, OutputConfig::default()),
+            Output::new(gpio48, Level::Low, OutputConfig::default()),
+            UnwrapPin::new(
+                io0_4.into_output_high().unwrap(),
+                "ST7701 CS (PCA9555 io0_4)",
+            ),
+            // `lcd_reset` (`px.io0_5`) is already pulsed in `lib.rs` alongside the
+            // other board resets.
+            NoPin,
+            esp_hal::delay::Delay::new(),
+        )
+        .run(sequences::SENSECAP_INDICATOR)
+        .unwrap();
 
         Self {
             frame_buffer,
