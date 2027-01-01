@@ -8,19 +8,24 @@ pub type Rp2040Tx = UartTx<'static, esp_hal::Async>;
 /// Receive half of [`Rp2040`].
 pub type Rp2040Rx = UartRx<'static, esp_hal::Async>;
 
+/// Peripherals required to communicate with the on-board RP2040.
+pub struct Peripherals {
+    pub(crate) uart: peripherals::UART1<'static>,
+    pub(crate) rx: peripherals::GPIO20<'static>,
+    pub(crate) tx: peripherals::GPIO19<'static>,
+}
+
 /// The connection to the RP2040.
 pub struct Rp2040 {
     uart: Uart<'static, esp_hal::Async>,
 }
 
 impl Rp2040 {
-    pub(crate) fn new(
-        uart: peripherals::UART1<'static>,
-        rx: peripherals::GPIO20<'static>,
-        tx: peripherals::GPIO19<'static>,
-    ) -> Self {
+    /// Configures the UART link to the RP2040 (115200 8N1) and binds its async
+    /// interrupt handler on the calling core.
+    pub fn new(p: Peripherals) -> Self {
         let uart = Uart::new(
-            uart,
+            p.uart,
             Config::default()
                 .with_baudrate(115200)
                 .with_data_bits(DataBits::_8)
@@ -29,8 +34,8 @@ impl Rp2040 {
                 .with_clock_source(ClockSource::Apb),
         )
         .unwrap()
-        .with_rx(rx)
-        .with_tx(tx)
+        .with_rx(p.rx)
+        .with_tx(p.tx)
         .into_async();
 
         Self { uart }

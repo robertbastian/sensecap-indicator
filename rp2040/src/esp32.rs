@@ -16,17 +16,21 @@ pub type Esp32Tx = BufferedUartTx;
 /// Receive half of [`Esp32`].
 pub type Esp32Rx = BufferedUartRx;
 
+/// Peripherals required to communicate with the on-board ESP32-S3.
+pub struct Peripherals {
+    pub(crate) uart: Peri<'static, UART0>,
+    pub(crate) tx: Peri<'static, PIN_16>,
+    pub(crate) rx: Peri<'static, PIN_17>,
+}
+
 /// UART connection to the ESP32-S3 (115200 8N1 on TX=GPIO16, RX=GPIO17).
 pub struct Esp32 {
     uart: BufferedUart,
 }
 
 impl Esp32 {
-    pub(crate) fn new(
-        uart: Peri<'static, UART0>,
-        tx: Peri<'static, PIN_16>,
-        rx: Peri<'static, PIN_17>,
-    ) -> Self {
+    /// Configures the buffered async UART link to the ESP32-S3 (115200 8N1).
+    pub fn new(p: Peripherals) -> Self {
         static TX_BUF: StaticCell<[u8; 256]> = StaticCell::new();
         static RX_BUF: StaticCell<[u8; 256]> = StaticCell::new();
 
@@ -34,9 +38,9 @@ impl Esp32 {
         config.baudrate = 115_200;
 
         let uart = BufferedUart::new(
-            uart,
-            tx,
-            rx,
+            p.uart,
+            p.tx,
+            p.rx,
             Irqs,
             TX_BUF.init([0; 256]),
             RX_BUF.init([0; 256]),

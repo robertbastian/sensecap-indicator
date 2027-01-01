@@ -57,7 +57,9 @@ pub struct UsbTx {
 }
 
 impl Usb {
-    pub(crate) fn new(usb: Peri<'static, USB>, flash: Peri<'static, FLASH>) -> Self {
+    /// Configures the USB CDC serial port and Pico SDK reset interface, reading
+    /// the device serial number from `flash`.
+    pub fn new(usb: Peri<'static, USB>, flash: Peri<'static, FLASH>) -> Self {
         static CONFIG_DESC: StaticCell<[u8; 256]> = StaticCell::new();
         static BOS_DESC: StaticCell<[u8; 256]> = StaticCell::new();
         static MSOS_DESC: StaticCell<[u8; 256]> = StaticCell::new();

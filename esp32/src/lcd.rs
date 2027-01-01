@@ -1,7 +1,7 @@
 use crate::PortExpanderPin;
-use core::alloc::Layout;
 use core::cell::Cell;
 use core::mem;
+use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
@@ -32,10 +32,11 @@ const PCLK_MHZ: Rate = Rate::from_mhz(10);
 
 pub struct Peripherals {
     dpi: Dpi<'static, Blocking>,
+    frame_buffer: &'static mut [MaybeUninit<Line>; HEIGHT],
 }
 
 pub struct Lcd {
-    frame_buffer: &'static mut FrameBuffer,
+    frame_buffer: &'static Frame,
 }
 
 impl Lcd {
@@ -56,7 +57,8 @@ impl Lcd {
 // falls behind anyway, the VSYNC interrupt restarts the LCD and the DMA from
 // the top, so an underrun only corrupts a single frame.
 
-type FrameBuffer = [[Cell<u16>; WIDTH]; HEIGHT];
+pub(crate) type Line = [Cell<u16>; WIDTH];
+pub(crate) type Frame = [Line; HEIGHT];
 
 const WIDTH: usize = Lcd::DIMS.width as usize;
 const HEIGHT: usize = Lcd::DIMS.height as usize;
@@ -422,6 +424,7 @@ const INIT: &[InitCmd] = &[
 impl Peripherals {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        frame_buffer: &'static mut [MaybeUninit<Line>; HEIGHT],
         channel: peripherals::DMA_CH2<'static>,
         lcd_cam: peripherals::LCD_CAM<'static>,
         gpio0: peripherals::GPIO0<'static>,
@@ -543,39 +546,38 @@ impl Peripherals {
             .with_data14(gpio1)
             .with_data15(gpio0);
 
-        Self { dpi }
+        Self { dpi, frame_buffer }
     }
 }
 
 impl Lcd {
-    /// Allocates the PSRAM frame buffer (showing colour bars until the first
-    /// draw), starts continuous bounce-buffered DMA refresh, and binds the
+    /// Fills the PSRAM frame buffer carved out by [`crate::init`] with colour
+    /// bars, starts continuous bounce-buffered DMA refresh, and binds the
     /// `Priority3` refresh interrupts on the **calling core**.
     ///
     /// The returned `Lcd` is `!Send + !Sync` so it stays on that core. To keep
     /// panel refresh and drawing isolated from Core 0's tasks (such as network)
     /// and interrupts, move `board.lcd` onto the second core via
-    /// [`Board::cpu_ctrl`](crate::Board::cpu_ctrl) and call `Lcd::new` there.
+    /// `peripherals.CPU_CTRL` and call `Lcd::new` there.
+    ///
+    /// If Core 0 writes to on-board SPI flash while the second core is running
+    /// (for example via `esp-storage`), enable
+    /// `FlashStorage::multicore_auto_park`.
     pub fn new(p: Peripherals) -> Self {
-        // The frame buffer is too big for internal RAM, so it ends up in PSRAM.
-        let frame_buffer = unsafe {
-            let ptr = alloc::alloc::alloc_zeroed(Layout::new::<FrameBuffer>());
-            assert!(!ptr.is_null(), "Failed to allocate frame buffer");
-            &mut *(ptr as *mut FrameBuffer)
-        };
-
         // Colour bars until the first real redraw, so a working panel is
-        // visible immediately, independent of WiFi/NTP/data.
+        // visible immediately.
         const BARS: [u16; 8] = [
             0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000,
         ];
-        for row in frame_buffer.iter_mut() {
-            for (x, px) in row.iter_mut().enumerate() {
-                px.set(BARS[x * BARS.len() / Self::DIMS.width as usize]);
-            }
-        }
+        let test_line: Line = core::array::from_fn(|x| Cell::new(BARS[x * BARS.len() / WIDTH]));
+        let lines: &'static mut [MaybeUninit<Line>] = p.frame_buffer;
+        let lines: &'static [Line] = lines.write_filled(test_line);
+        let frame_buffer: &'static Frame = lines.try_into().unwrap();
 
-        FRAME_BUFFER.store(frame_buffer.as_mut_ptr() as *mut u16, Ordering::Relaxed);
+        FRAME_BUFFER.store(
+            frame_buffer.as_ptr().cast::<u16>().cast_mut(),
+            Ordering::Relaxed,
+        );
         unsafe { init_descriptors() };
 
         // Let esp-hal configure the DMA channel and LCD by sending one frame,

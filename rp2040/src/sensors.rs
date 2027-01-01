@@ -51,6 +51,14 @@ pub struct Sgp40Reading {
     pub voc_index: i32,
 }
 
+/// Peripherals required to drive the on-board environmental sensors.
+pub struct Peripherals {
+    pub(crate) power: Peri<'static, PIN_18>,
+    pub(crate) i2c: Peri<'static, I2C0>,
+    pub(crate) sda: Peri<'static, PIN_20>,
+    pub(crate) scl: Peri<'static, PIN_21>,
+}
+
 /// Onboard environmental sensors sharing I2C0 (SDA=GPIO20, SCL=GPIO21) and
 /// power switch GPIO18: AHT20, SCD41, and SGP40.
 pub struct Sensors {
@@ -63,19 +71,15 @@ pub struct Sensors {
 }
 
 impl Sensors {
-    pub(crate) fn new(
-        power: Peri<'static, PIN_18>,
-        i2c: Peri<'static, I2C0>,
-        sda: Peri<'static, PIN_20>,
-        scl: Peri<'static, PIN_21>,
-    ) -> Self {
+    /// Powers on the sensor rail (GPIO18) and initializes the shared I2C0 bus.
+    pub fn new(p: Peripherals) -> Self {
         static I2C_BUS: StaticCell<RefCell<I2c<'static, I2C0, Blocking>>> = StaticCell::new();
 
-        let power = Output::new(power, Level::High);
+        let power = Output::new(p.power, Level::High);
         let bus = I2C_BUS.init(RefCell::new(I2c::new_blocking(
-            i2c,
-            scl,
-            sda,
+            p.i2c,
+            p.scl,
+            p.sda,
             Config::default(),
         )));
 

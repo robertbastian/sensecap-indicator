@@ -1371,7 +1371,6 @@ checksum = "388a1df253eca08550bef6c72392cfe7c30914bf41df5269b68cbd6ff8f570a3"
 name = "sensecap-indicator-rp2040"
 version = "0.1.0"
 dependencies = [
- "cortex-m",
  "cortex-m-rt",
  "embassy-executor",
  "embassy-futures",
@@ -1379,8 +1378,6 @@ dependencies = [
  "embassy-time",
  "embassy-usb",
  "embedded-aht20",
- "embedded-hal 1.0.0",
- "embedded-hal-async",
  "embedded-hal-bus",
  "embedded-io-async 0.7.0",
  "embedded-sdmmc",

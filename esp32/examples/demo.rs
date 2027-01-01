@@ -58,12 +58,21 @@ const BRIGHTNESS: [f32; 4] = [1.0, 0.75, 0.5, 0.25];
 async fn main(spawner: Spawner) {
     esp_println::logger::init_logger(log::LevelFilter::Info);
 
-    let board = sensecap_indicator_esp32::init();
-    esp_rtos::start(TimerGroup::new(board.timg0).timer0);
+    let peripherals =
+        esp_hal::init(esp_hal::Config::default().with_cpu_clock(esp_hal::clock::CpuClock::max()));
+    let board =
+        sensecap_indicator_esp32::init(sensecap_indicator_esp32::take_resources!(peripherals));
+
+    unsafe { esp_alloc::HEAP.add_region(board.psram) };
+    esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
+
+    esp_rtos::start(TimerGroup::new(peripherals.TIMG0).timer0);
+
+    let clock = singleton!(: Clock = Clock::new(peripherals.RTC_TIMER)).unwrap();
 
     let backlight = Backlight::new(board.backlight);
     spawner.spawn(backlight_task(backlight).unwrap());
-    spawner.spawn(rp2040_task(board.rp2040).unwrap());
+    spawner.spawn(rp2040_task(Rp2040::new(board.rp2040)).unwrap());
     spawner.spawn(touch_task(board.touch).unwrap());
 
     if let Some(ssid) = option_env!("WIFI_SSID") {
@@ -76,7 +85,7 @@ async fn main(spawner: Spawner) {
             )
         };
         let controller = WifiController::new(
-            board.wifi,
+            peripherals.WIFI,
             ControllerConfig::default().with_initial_config(WifiConfig::Station(
                 StationConfig::default()
                     .with_ssid(ssid.try_into().expect("WIFI_SSID too long"))
@@ -102,12 +111,12 @@ async fn main(spawner: Spawner) {
     }
 
     esp_rtos::start_second_core(
-        board.cpu_ctrl,
+        peripherals.CPU_CTRL,
         singleton!(: esp_hal::system::Stack<16384> = esp_hal::system::Stack::new()).unwrap(),
         move || {
             let executor = singleton!(: Executor = Executor::new()).unwrap();
             executor.run(|spawner| {
-                spawner.spawn(ui_task(Lcd::new(board.lcd), board.button, board.clock).unwrap());
+                spawner.spawn(ui_task(Lcd::new(board.lcd), board.button, clock).unwrap());
             });
         },
     );

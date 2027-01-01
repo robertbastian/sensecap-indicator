@@ -27,10 +27,10 @@ impl Clock {
     /// time since power-up, i.e. the RTC wasn't set since then.
     const EARLIEST: Duration = Duration::from_secs(1_577_836_800); // 2020-01-01
 
-    pub(crate) fn new(rtc: Rtc<'static>) -> Self {
+    pub fn new(rtc: esp_hal::peripherals::RTC_TIMER<'static>) -> Self {
         let clock = Self {
             boot_time: AtomicU64::new(0),
-            rtc,
+            rtc: Rtc::new(rtc),
         };
         let rtc_time = Duration::from_micros(clock.rtc.current_time_us());
         if rtc_time >= Self::EARLIEST {

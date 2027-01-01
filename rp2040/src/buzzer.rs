@@ -3,17 +3,24 @@ use embassy_rp::peripherals::{PIN_19, PWM_SLICE1};
 use embassy_rp::pwm::{Config, Pwm, SetDutyCycle};
 use embassy_time::{Duration, Timer};
 
+/// Peripherals required to drive the passive piezo buzzer.
+pub struct Peripherals {
+    pub(crate) slice: Peri<'static, PWM_SLICE1>,
+    pub(crate) pin: Peri<'static, PIN_19>,
+}
+
 /// Passive piezo buzzer on GPIO19 (PWM slice 1, channel B).
 pub struct Buzzer {
     pwm: Pwm<'static>,
 }
 
 impl Buzzer {
-    pub(crate) fn new(slice: Peri<'static, PWM_SLICE1>, pin: Peri<'static, PIN_19>) -> Self {
+    /// Configures the buzzer's PWM output (initially disabled).
+    pub fn new(p: Peripherals) -> Self {
         let mut config = Config::default();
         config.enable = false;
         Self {
-            pwm: Pwm::new_output_b(slice, pin, config),
+            pwm: Pwm::new_output_b(p.slice, p.pin, config),
         }
     }
 
