@@ -16,7 +16,6 @@ use esp_hal::xtensa_lx::singleton;
 pub mod backlight;
 mod button;
 pub mod clock;
-#[cfg(feature = "lcd")]
 pub mod lcd;
 pub mod rp2040;
 
@@ -25,7 +24,6 @@ pub use backlight::Backlight;
 pub use button::Button;
 pub use clock::Clock;
 pub use esp_println::{print, println};
-#[cfg(feature = "lcd")]
 pub use lcd::Lcd;
 
 type PortExpander = port_expander::Pca9555<
@@ -49,7 +47,6 @@ pub struct Board {
     pub aes: esp_hal::peripherals::AES<'static>,
     pub wifi: esp_hal::peripherals::WIFI<'static>,
     pub rp2040: Rp2040,
-    #[cfg(feature = "lcd")]
     pub lcd: lcd::Peripherals,
     pub backlight: backlight::Peripherals,
     pub button: Button,
@@ -108,7 +105,6 @@ pub fn init() -> Board {
             peripherals.GPIO20,
             peripherals.GPIO19,
         ),
-        #[cfg(feature = "lcd")]
         lcd: lcd::Peripherals {
             // CH0 used by network stack
             channel: peripherals.DMA_CH2,

@@ -8,7 +8,7 @@
 //!
 //! Run with:
 //! ```sh
-//! WIFI_SSID=... WIFI_PASSWORD=... cargo run --example demo --features lcd --release
+//! WIFI_SSID=... WIFI_PASSWORD=... cargo run --example demo --release
 //! ```
 
 #![no_std]

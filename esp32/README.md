@@ -7,7 +7,7 @@ Board support crate for the Seeed Studio SenseCAP Indicator D1 (ESP32-S3).
 ![SenseCAP Indicator D1 running the demo example](demo.jpg)
 
 ```sh
-WIFI_SSID=… WIFI_PASSWORD=… cargo espflash flash --example demo --features lcd --release --monitor -s 8mb
+WIFI_SSID=… WIFI_PASSWORD=… cargo espflash flash --example demo --release --monitor -s 8mb
 ```
 
 ## Restoring the stock firmware
