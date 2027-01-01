@@ -1,6 +1,6 @@
 //! Board support for the SenseCAP Indicator D1: an ESP32-S3 with a 480×480
-//! ST7701S panel, a PCA9555 port expander, and an RP2040 that reads the
-//! sensors.
+//! ST7701S panel, a capacitive touchscreen, a PCA9555 port expander, and an
+//! RP2040 that reads the sensors.
 
 #![no_std]
 
@@ -18,6 +18,7 @@ mod button;
 pub mod clock;
 pub mod lcd;
 pub mod rp2040;
+pub mod touch;
 
 pub use crate::rp2040::Rp2040;
 pub use backlight::Backlight;
@@ -25,6 +26,7 @@ pub use button::Button;
 pub use clock::Clock;
 pub use esp_println::{print, println};
 pub use lcd::Lcd;
+pub use touch::Touch;
 
 type PortExpanderPin<'a, 'b, M> = port_expander::Pin<
     'a,
@@ -46,6 +48,7 @@ pub struct Board {
     pub wifi: esp_hal::peripherals::WIFI<'static>,
     pub rp2040: Rp2040,
     pub lcd: lcd::Peripherals,
+    pub touch: touch::Peripherals,
     pub backlight: backlight::Peripherals,
     pub button: Button,
     pub clock: &'static Clock,
@@ -139,6 +142,10 @@ pub fn init() -> Board {
             peripherals.GPIO48,
             peripherals.CPU_CTRL,
         ),
+        touch: touch::Peripherals {
+            i2c,
+            int: peripherals.GPIO42,
+        },
         backlight: backlight::Peripherals {
             ledc: peripherals.LEDC,
             led: peripherals.GPIO45,

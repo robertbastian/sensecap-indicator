@@ -1,5 +1,6 @@
 //! Demonstrates all SenseCAP Indicator D1 BSP features:
 //! - LCD drawing (with `embedded-graphics` built-in mono font)
+//! - Capacitive touchscreen polling and touch marker drawing
 //! - Button clicks (cycling screen background color and backlight brightness)
 //! - Backlight PWM control
 //! - Clock (uptime / RTC)
@@ -23,14 +24,18 @@ use core::fmt::Write as _;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use embassy_executor::Spawner;
+use embassy_futures::select::{Either, select};
 use embassy_net::dns::DnsQueryType;
 use embassy_net::tcp::TcpSocket;
 use embassy_net::{Config as NetConfig, IpAddress, Runner, Stack, StackResources};
-use embassy_time::{Delay, Duration, Timer};
-use embedded_graphics::mono_font::MonoTextStyle;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
+use embassy_time::{Duration, Timer};
+use embedded_graphics::mono_font::MonoTextStyleBuilder;
 use embedded_graphics::mono_font::ascii::FONT_10X20;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::{Circle, PrimitiveStyle};
 use embedded_graphics::text::{Alignment, Text};
 use embedded_hal_async::digital::Wait;
 use embedded_io_async::{Read, Write};
@@ -41,9 +46,11 @@ use esp_radio::wifi::sta::StationConfig;
 use esp_radio::wifi::{
     AuthenticationMethodConfig, Config as WifiConfig, ControllerConfig, Interface, WifiController,
 };
-use sensecap_indicator_esp32::{Backlight, Button, Clock, Lcd, Rp2040};
+use sensecap_indicator_esp32::touch::Touches;
+use sensecap_indicator_esp32::{Backlight, Button, Clock, Lcd, Rp2040, Touch};
 
 static STEP: AtomicUsize = AtomicUsize::new(0);
+static TOUCHES: Signal<CriticalSectionRawMutex, Touches> = Signal::new();
 const BRIGHTNESS: [f32; 4] = [1.0, 0.75, 0.5, 0.25];
 
 #[esp_rtos::main]
@@ -56,6 +63,7 @@ async fn main(spawner: Spawner) {
     let backlight = Backlight::new(board.backlight);
     spawner.spawn(backlight_task(backlight).unwrap());
     spawner.spawn(rp2040_task(board.rp2040).unwrap());
+    spawner.spawn(touch_task(board.touch).unwrap());
 
     if let Some(ssid) = option_env!("WIFI_SSID") {
         let password = option_env!("WIFI_PASSWORD").unwrap_or("");
@@ -106,19 +114,47 @@ async fn ui_task(mut lcd: Lcd, mut button: Button, clock: &'static Clock) -> ! {
         Rgb565::CSS_DARK_SLATE_GRAY,
     ];
 
-    let style = MonoTextStyle::new(&FONT_10X20, Rgb565::WHITE);
+    let marker_style = PrimitiveStyle::with_stroke(Rgb565::WHITE, 2);
+    let mut touches = Touches::default();
+    let mut prev_touches = Touches::default();
+    let mut last_step: Option<usize> = None;
 
     loop {
         let step = STEP.load(Ordering::Relaxed);
         let color = COLORS[step % COLORS.len()];
         let brightness = BRIGHTNESS[step % BRIGHTNESS.len()];
+        let style = MonoTextStyleBuilder::new()
+            .font(&FONT_10X20)
+            .text_color(Rgb565::WHITE)
+            .background_color(color)
+            .build();
 
-        let _ = lcd.clear(color);
+        if last_step != Some(step) {
+            let _ = lcd.clear(color);
+        } else {
+            let erase_style = PrimitiveStyle::with_stroke(color, 2);
+            for p in &prev_touches {
+                let _ = Circle::with_center((*p).into(), 32)
+                    .into_styled(erase_style)
+                    .draw(&mut lcd);
+            }
+        }
 
         let mut msg = alloc::string::String::new();
         let _ = writeln!(msg, "SenseCAP Indicator D1");
         let _ = writeln!(msg, "Click #{step}  ({:.0}%)", brightness * 100.0);
-        let _ = write!(msg, "Clock: {}s", clock.unix_time().as_secs());
+        let _ = writeln!(msg, "Clock: {}s", clock.unix_time().as_secs());
+        match touches.as_slice() {
+            [] => {
+                let _ = write!(msg, "    Touch: -     ");
+            }
+            [p] => {
+                let _ = write!(msg, "Touch: ({:3}, {:3})", p.x, p.y);
+            }
+            pts => {
+                let _ = write!(msg, "Touch: {} points  ", pts.len());
+            }
+        }
 
         let _ = Text::with_alignment(
             &msg,
@@ -128,10 +164,55 @@ async fn ui_task(mut lcd: Lcd, mut button: Button, clock: &'static Clock) -> ! {
         )
         .draw(&mut lcd);
 
-        let _ = button.wait_for_rising_edge().await;
-        let next = step.wrapping_add(1);
-        STEP.store(next, Ordering::Relaxed);
-        log::info!("Button clicked ({next})");
+        for p in &touches {
+            let _ = Circle::with_center((*p).into(), 32)
+                .into_styled(marker_style)
+                .draw(&mut lcd);
+        }
+
+        prev_touches = touches;
+        last_step = Some(step);
+
+        match select(button.wait_for_rising_edge(), TOUCHES.wait()).await {
+            Either::First(_) => {
+                let next = step.wrapping_add(1);
+                STEP.store(next, Ordering::Relaxed);
+                log::info!("Button clicked ({next})");
+            }
+            Either::Second(t) => {
+                touches = t;
+            }
+        }
+    }
+}
+
+#[embassy_executor::task]
+async fn touch_task(touch_peripherals: sensecap_indicator_esp32::touch::Peripherals) {
+    let mut touch = match Touch::new(touch_peripherals).await {
+        Ok(touch) => {
+            log::info!("Touchscreen initialized");
+            touch
+        }
+        Err(e) => {
+            log::error!("Touchscreen init failed: {e:?}");
+            return;
+        }
+    };
+
+    loop {
+        match touch.wait().await {
+            Ok(touches) => {
+                if touches.is_empty() {
+                    log::info!("Touch released");
+                } else {
+                    for p in &touches {
+                        log::info!("Touch id={} ({}, {})", p.id, p.x, p.y);
+                    }
+                }
+                TOUCHES.signal(touches);
+            }
+            Err(e) => log::warn!("Touch wait error: {e:?}"),
+        }
     }
 }
 
