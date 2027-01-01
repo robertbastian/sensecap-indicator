@@ -26,14 +26,12 @@ pub use clock::Clock;
 pub use esp_println::{print, println};
 pub use lcd::Lcd;
 
-type PortExpander = port_expander::Pca9555<
-    core::cell::RefCell<port_expander::dev::pca9555::Driver<I2c<'static, esp_hal::Async>>>,
->;
-
-type PxOutput = port_expander::Pin<
-    'static,
-    port_expander::mode::Output,
-    core::cell::RefCell<port_expander::dev::pca9555::Driver<I2c<'static, esp_hal::Async>>>,
+type PortExpanderPin<'a, 'b, M> = port_expander::Pin<
+    'a,
+    M,
+    core::cell::RefCell<
+        port_expander::dev::pca9555::Driver<&'b mut I2c<'static, esp_hal::Blocking>>,
+    >,
 >;
 
 /// The board's peripherals, grouped by what drives them, so that the
@@ -80,18 +78,30 @@ pub fn init() -> Board {
     // stack, which gets whatever RAM is left after statics.
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
 
-    let px = singleton!(: PortExpander = port_expander::Pca9555::new(
-        I2c::new(peripherals.I2C0, Default::default())
-            .unwrap()
-            .with_sda(peripherals.GPIO39)
-            .with_scl(peripherals.GPIO40)
-            .into_async(),
-        false,
-        false,
-        false,
-    ))
-    .expect("called once");
+    let mut i2c = I2c::new(
+        peripherals.I2C0,
+        esp_hal::i2c::master::Config::default().with_frequency(esp_hal::time::Rate::from_khz(400)),
+    )
+    .unwrap()
+    .with_sda(peripherals.GPIO39)
+    .with_scl(peripherals.GPIO40);
+
+    let mut px = port_expander::Pca9555::new(&mut i2c, false, false, false);
     let px = px.split();
+
+    let mut rp2040_reset = px.io1_0.into_output().unwrap();
+    rp2040_reset.toggle().unwrap();
+
+    let mut lcd_reset = px.io0_5.into_output().unwrap();
+    lcd_reset.toggle().unwrap();
+
+    let _ = px.io0_6.into_input().unwrap();
+
+    let mut touch_reset = px.io0_7.into_output().unwrap();
+    touch_reset.toggle().unwrap();
+
+    // Touch and LCD boot.
+    esp_hal::delay::Delay::new().delay_millis(200);
 
     Board {
         timg0: peripherals.TIMG0,
@@ -99,42 +109,36 @@ pub fn init() -> Board {
         rsa: peripherals.RSA,
         aes: peripherals.AES,
         wifi: peripherals.WIFI,
-        rp2040: rp2040::Rp2040::new(
-            px.io1_0.into_output().unwrap(),
-            peripherals.UART1,
-            peripherals.GPIO20,
-            peripherals.GPIO19,
-        ),
-        lcd: lcd::Peripherals {
+        rp2040: rp2040::Rp2040::new(peripherals.UART1, peripherals.GPIO20, peripherals.GPIO19),
+        lcd: lcd::Peripherals::new(
             // CH0 used by network stack
-            channel: peripherals.DMA_CH2,
-            lcd_cam: peripherals.LCD_CAM,
-            gpio0: peripherals.GPIO0,
-            gpio1: peripherals.GPIO1,
-            gpio2: peripherals.GPIO2,
-            gpio3: peripherals.GPIO3,
-            gpio4: peripherals.GPIO4,
-            gpio5: peripherals.GPIO5,
-            gpio6: peripherals.GPIO6,
-            gpio7: peripherals.GPIO7,
-            gpio8: peripherals.GPIO8,
-            gpio9: peripherals.GPIO9,
-            gpio10: peripherals.GPIO10,
-            gpio11: peripherals.GPIO11,
-            gpio12: peripherals.GPIO12,
-            gpio13: peripherals.GPIO13,
-            gpio14: peripherals.GPIO14,
-            gpio15: peripherals.GPIO15,
-            hsync: peripherals.GPIO16,
-            vsync: peripherals.GPIO17,
-            de: peripherals.GPIO18,
-            pclk: peripherals.GPIO21,
-            cs: px.io0_4.into_output().unwrap(),
-            reset: px.io0_5.into_output().unwrap(),
-            gpio41: peripherals.GPIO41,
-            gpio48: peripherals.GPIO48,
-            cpu_ctrl: peripherals.CPU_CTRL,
-        },
+            peripherals.DMA_CH2,
+            peripherals.LCD_CAM,
+            peripherals.GPIO0,
+            peripherals.GPIO1,
+            peripherals.GPIO2,
+            peripherals.GPIO3,
+            peripherals.GPIO4,
+            peripherals.GPIO5,
+            peripherals.GPIO6,
+            peripherals.GPIO7,
+            peripherals.GPIO8,
+            peripherals.GPIO9,
+            peripherals.GPIO10,
+            peripherals.GPIO11,
+            peripherals.GPIO12,
+            peripherals.GPIO13,
+            peripherals.GPIO14,
+            peripherals.GPIO15,
+            peripherals.GPIO16,
+            peripherals.GPIO17,
+            peripherals.GPIO18,
+            peripherals.GPIO21,
+            px.io0_4,
+            peripherals.GPIO41,
+            peripherals.GPIO48,
+            peripherals.CPU_CTRL,
+        ),
         backlight: backlight::Peripherals {
             ledc: peripherals.LEDC,
             led: peripherals.GPIO45,

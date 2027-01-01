@@ -1,3 +1,4 @@
+use crate::PortExpanderPin;
 use core::alloc::Layout;
 use core::future::Future;
 use core::mem;
@@ -8,7 +9,7 @@ use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use embedded_hal_async::delay::DelayNs;
-use esp_hal::dma::{DmaChannel, DmaDescriptor, DmaTxBuffer, Owner, Preparation};
+use esp_hal::dma::{DmaDescriptor, DmaTxBuffer, Owner, Preparation};
 use esp_hal::gpio::{Level, Output, OutputConfig};
 use esp_hal::interrupt::Priority;
 use esp_hal::lcd_cam::LcdCam;
@@ -18,7 +19,7 @@ use esp_hal::peripherals::{self, Interrupt};
 use esp_hal::system::{CpuControl, Stack};
 use esp_hal::time::Rate;
 use esp_hal::xtensa_lx::singleton;
-use esp_hal::{handler, ram};
+use esp_hal::{Blocking, handler, ram};
 
 // The LCD is refreshed from a frame buffer in PSRAM, which 64-byte cache lines
 // read in fewer bus transactions (as ESP-IDF recommends for RGB panels).
@@ -35,34 +36,8 @@ const _: () = assert!(
 const PCLK_MHZ: Rate = Rate::from_mhz(10);
 
 pub struct Peripherals {
-    pub(crate) channel: peripherals::DMA_CH2<'static>,
-    pub(crate) lcd_cam: peripherals::LCD_CAM<'static>,
-    pub(crate) gpio0: peripherals::GPIO0<'static>,
-    pub(crate) gpio1: peripherals::GPIO1<'static>,
-    pub(crate) gpio2: peripherals::GPIO2<'static>,
-    pub(crate) gpio3: peripherals::GPIO3<'static>,
-    pub(crate) gpio4: peripherals::GPIO4<'static>,
-    pub(crate) gpio5: peripherals::GPIO5<'static>,
-    pub(crate) gpio6: peripherals::GPIO6<'static>,
-    pub(crate) gpio7: peripherals::GPIO7<'static>,
-    pub(crate) gpio8: peripherals::GPIO8<'static>,
-    pub(crate) gpio9: peripherals::GPIO9<'static>,
-    pub(crate) gpio10: peripherals::GPIO10<'static>,
-    pub(crate) gpio11: peripherals::GPIO11<'static>,
-    pub(crate) gpio12: peripherals::GPIO12<'static>,
-    pub(crate) gpio13: peripherals::GPIO13<'static>,
-    pub(crate) gpio14: peripherals::GPIO14<'static>,
-    pub(crate) gpio15: peripherals::GPIO15<'static>,
-    pub(crate) hsync: peripherals::GPIO16<'static>,
-    pub(crate) vsync: peripherals::GPIO17<'static>,
-    pub(crate) de: peripherals::GPIO18<'static>,
-    pub(crate) pclk: peripherals::GPIO21<'static>,
-    pub(crate) cs: crate::PxOutput,
-    pub(crate) reset: crate::PxOutput,
-    pub(crate) gpio41: peripherals::GPIO41<'static>,
-    pub(crate) gpio48: peripherals::GPIO48<'static>,
-    /// The second core, which refreshes the panel and draws on it.
-    pub(crate) cpu_ctrl: peripherals::CPU_CTRL<'static>,
+    dpi: Dpi<'static, Blocking>,
+    cpu_ctrl: CpuControl<'static>,
 }
 
 pub struct Lcd(&'static mut FrameBuffer);
@@ -292,37 +267,37 @@ fn on_vsync() {
 }
 
 /// ST7701S 3-wire SPI (9-bit words: D/C bit + 8 data bits, MSB first, mode 3).
-struct ThreeWireSpiBitBang<'a, D> {
-    cs: crate::PxOutput,
+struct ThreeWireSpiBitBang<'a, 'b> {
+    cs: PortExpanderPin<'a, 'b, port_expander::mode::Output>,
     clk: Output<'static>,
     sdo: Output<'static>,
-    delay: &'a mut D,
+    delay: esp_hal::delay::Delay,
 }
 
-impl<D: DelayNs> ThreeWireSpiBitBang<'_, D> {
-    async fn send_bit(&mut self, bit: bool) {
+impl ThreeWireSpiBitBang<'_, '_> {
+    fn send_bit(&mut self, bit: bool) {
         self.sdo.set_level(Level::from(bit));
         // Panel samples on the rising edge
         self.clk.set_low();
-        self.delay.delay_us(10).await;
+        self.delay.delay_micros(10);
         self.clk.set_high();
-        self.delay.delay_us(10).await;
+        self.delay.delay_micros(10);
     }
 
-    async fn send_word(&mut self, is_data: bool, byte: u8) {
-        self.send_bit(is_data).await;
+    fn send_word(&mut self, is_data: bool, byte: u8) {
+        self.send_bit(is_data);
         for i in 0..8 {
-            self.send_bit(byte & (0x80 >> i) != 0).await;
+            self.send_bit(byte & (0x80 >> i) != 0);
         }
     }
 
     /// Sends one command with its parameters, framed by CS so that a
     /// glitch can't desynchronise the 9-bit framing for the rest of the sequence.
-    async fn write(&mut self, command: u8, data: &[u8]) {
+    fn write(&mut self, command: u8, data: &[u8]) {
         self.cs.set_low().unwrap();
-        self.send_word(false, command).await;
+        self.send_word(false, command);
         for &d in data {
-            self.send_word(true, d).await;
+            self.send_word(true, d);
         }
         self.cs.set_high().unwrap();
     }
@@ -448,6 +423,138 @@ const INIT: &[InitCmd] = &[
     InitCmd::Delay(20),
 ];
 
+impl Peripherals {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        channel: peripherals::DMA_CH2<'static>,
+        lcd_cam: peripherals::LCD_CAM<'static>,
+        gpio0: peripherals::GPIO0<'static>,
+        gpio1: peripherals::GPIO1<'static>,
+        gpio2: peripherals::GPIO2<'static>,
+        gpio3: peripherals::GPIO3<'static>,
+        gpio4: peripherals::GPIO4<'static>,
+        gpio5: peripherals::GPIO5<'static>,
+        gpio6: peripherals::GPIO6<'static>,
+        gpio7: peripherals::GPIO7<'static>,
+        gpio8: peripherals::GPIO8<'static>,
+        gpio9: peripherals::GPIO9<'static>,
+        gpio10: peripherals::GPIO10<'static>,
+        gpio11: peripherals::GPIO11<'static>,
+        gpio12: peripherals::GPIO12<'static>,
+        gpio13: peripherals::GPIO13<'static>,
+        gpio14: peripherals::GPIO14<'static>,
+        gpio15: peripherals::GPIO15<'static>,
+        gpio16: peripherals::GPIO16<'static>,
+        gpio17: peripherals::GPIO17<'static>,
+        gpio18: peripherals::GPIO18<'static>,
+        gpio21: peripherals::GPIO21<'static>,
+        cs: PortExpanderPin<port_expander::mode::Input>,
+        gpio41: peripherals::GPIO41<'static>,
+        gpio48: peripherals::GPIO48<'static>,
+        cpu_ctrl: peripherals::CPU_CTRL<'static>,
+    ) -> Self {
+        let delay = esp_hal::delay::Delay::new();
+
+        let vsync = Output::new(gpio17, Level::High, OutputConfig::default());
+
+        {
+            let mut spi = ThreeWireSpiBitBang {
+                cs: cs.into_output_high().unwrap(),
+                // SPI mode 3: clock idles high
+                clk: Output::new(gpio41, Level::High, OutputConfig::default()),
+                sdo: Output::new(gpio48, Level::Low, OutputConfig::default()),
+                delay,
+            };
+
+            for cmd in INIT {
+                match *cmd {
+                    InitCmd::Cmd(cmd, data) => spi.write(cmd, data),
+                    InitCmd::Delay(millis) => spi.delay.delay_millis(millis),
+                }
+            }
+        }
+
+        // Timings from ESPHome's SEEED-INDICATOR-D1 model:
+        // hsync: front porch 10, pulse 8, back porch 50
+        // vsync: front porch 10, pulse 8, back porch 20
+        // esp-hal's "blank front porch" is pulse + back porch.
+        const HORIZONTAL_FRONT_PORCH: usize = 10;
+        const HORIZONTAL_PULSE_WIDTH: usize = 8;
+        const HORIZONTAL_BACK_PORCH: usize = 50;
+        const VERTICAL_FRONT_PORCH: usize = 10;
+        const VERTICAL_PULSE_WIDTH: usize = 8;
+        const VERTICAL_BACK_PORCH: usize = 20;
+
+        let config = DpiConfig::default()
+            .with_frequency(PCLK_MHZ)
+            // Equivalent of ESP-IDF's `pclk_active_neg = false`
+            .with_clock_mode(ClockMode {
+                polarity: Polarity::IdleHigh,
+                phase: Phase::ShiftLow,
+            })
+            .with_format(Format {
+                enable_2byte_mode: true,
+                ..Default::default()
+            })
+            .with_timing(FrameTiming {
+                horizontal_active_width: WIDTH,
+                hsync_width: HORIZONTAL_PULSE_WIDTH,
+                horizontal_blank_front_porch: HORIZONTAL_PULSE_WIDTH + HORIZONTAL_BACK_PORCH,
+                horizontal_total_width: WIDTH
+                    + HORIZONTAL_FRONT_PORCH
+                    + HORIZONTAL_PULSE_WIDTH
+                    + HORIZONTAL_BACK_PORCH,
+
+                vertical_active_height: HEIGHT,
+                vsync_width: VERTICAL_PULSE_WIDTH,
+                vertical_blank_front_porch: VERTICAL_PULSE_WIDTH + VERTICAL_BACK_PORCH,
+                vertical_total_height: HEIGHT
+                    + VERTICAL_FRONT_PORCH
+                    + VERTICAL_PULSE_WIDTH
+                    + VERTICAL_BACK_PORCH,
+
+                hsync_position: 0,
+            })
+            // Active-low sync pulses, active-high DE
+            .with_vsync_idle_level(Level::High)
+            .with_hsync_idle_level(Level::High)
+            .with_de_idle_level(Level::Low);
+
+        let dpi = Dpi::new(LcdCam::new(lcd_cam).lcd, channel, config)
+            .unwrap()
+            .with_vsync(vsync)
+            .with_hsync(gpio16)
+            .with_de(gpio18)
+            .with_pclk(gpio21)
+            // The board wires the bus in reverse: GPIO15 is the blue LSB and
+            // GPIO0 the red MSB (see ESPHome's data_pins for this board).
+            // Blue
+            .with_data0(gpio15)
+            .with_data1(gpio14)
+            .with_data2(gpio13)
+            .with_data3(gpio12)
+            .with_data4(gpio11)
+            // Green
+            .with_data5(gpio10)
+            .with_data6(gpio9)
+            .with_data7(gpio8)
+            .with_data8(gpio7)
+            .with_data9(gpio6)
+            .with_data10(gpio5)
+            // Red
+            .with_data11(gpio4)
+            .with_data12(gpio3)
+            .with_data13(gpio2)
+            .with_data14(gpio1)
+            .with_data15(gpio0);
+
+        Self {
+            dpi,
+            cpu_ctrl: CpuControl::new(cpu_ctrl),
+        }
+    }
+}
+
 impl Lcd {
     /// Initialises the panel, then starts the second core, which refreshes it
     /// and runs the future that `draw` returns for it. The panel shows colour
@@ -460,68 +567,10 @@ impl Lcd {
     /// sleep for long. Once the future completes, the core only handles the
     /// refresh interrupts.
     pub async fn start<F: Future<Output = !>>(
-        p: Peripherals,
+        mut p: Peripherals,
         delay: &mut impl DelayNs,
         draw: impl FnOnce(Lcd) -> F + Send + 'static,
     ) {
-        let Peripherals {
-            channel,
-            lcd_cam,
-            gpio0,
-            gpio1,
-            gpio2,
-            gpio3,
-            gpio4,
-            gpio5,
-            gpio6,
-            gpio7,
-            gpio8,
-            gpio9,
-            gpio10,
-            gpio11,
-            gpio12,
-            gpio13,
-            gpio14,
-            gpio15,
-            hsync,
-            mut vsync,
-            de,
-            pclk,
-            mut cs,
-            mut reset,
-            gpio41,
-            gpio48,
-            cpu_ctrl,
-        } = p;
-
-        // Hardware reset: the panel ignores commands for 5 ms after reset is
-        // released and needs 120 ms before Sleep Out.
-        cs.set_high().unwrap();
-        reset.set_low().unwrap();
-        delay.delay_ms(10).await;
-        reset.set_high().unwrap();
-        delay.delay_ms(120).await;
-
-        {
-            let _vsync_must_be_high_during_setup =
-                Output::new(vsync.reborrow(), Level::High, OutputConfig::default());
-
-            let mut spi = ThreeWireSpiBitBang {
-                cs,
-                // SPI mode 3: clock idles high
-                clk: Output::new(gpio41, Level::High, OutputConfig::default()),
-                sdo: Output::new(gpio48, Level::Low, OutputConfig::default()),
-                delay,
-            };
-
-            for cmd in INIT {
-                match *cmd {
-                    InitCmd::Cmd(cmd, data) => spi.write(cmd, data).await,
-                    InitCmd::Delay(millis) => spi.delay.delay_ms(millis).await,
-                }
-            }
-        }
-
         // The frame buffer is too big for internal RAM, so it ends up in PSRAM.
         let frame_buffer = unsafe {
             let ptr = alloc::alloc::alloc_zeroed(Layout::new::<FrameBuffer>());
@@ -543,78 +592,10 @@ impl Lcd {
         FRAME_BUFFER.store(frame_buffer.as_mut_ptr() as *mut u16, Ordering::Relaxed);
         unsafe { init_descriptors() };
 
-        // Timings from ESPHome's SEEED-INDICATOR-D1 model:
-        // hsync: front porch 10, pulse 8, back porch 50
-        // vsync: front porch 10, pulse 8, back porch 20
-        // esp-hal's "blank front porch" is pulse + back porch.
-        const H_FP: usize = 10;
-        const H_PW: usize = 8;
-        const H_BP: usize = 50;
-        const V_FP: usize = 10;
-        const V_PW: usize = 8;
-        const V_BP: usize = 20;
-
-        let config = DpiConfig::default()
-            .with_frequency(PCLK_MHZ)
-            // Equivalent of ESP-IDF's `pclk_active_neg = false`
-            .with_clock_mode(ClockMode {
-                polarity: Polarity::IdleHigh,
-                phase: Phase::ShiftLow,
-            })
-            .with_format(Format {
-                enable_2byte_mode: true,
-                ..Default::default()
-            })
-            .with_timing(FrameTiming {
-                horizontal_active_width: Self::DIMS.width as usize,
-                hsync_width: H_PW,
-                horizontal_blank_front_porch: H_PW + H_BP,
-                horizontal_total_width: Self::DIMS.width as usize + H_FP + H_PW + H_BP,
-
-                vertical_active_height: Self::DIMS.height as usize,
-                vsync_width: V_PW,
-                vertical_blank_front_porch: V_PW + V_BP,
-                vertical_total_height: Self::DIMS.height as usize + V_FP + V_PW + V_BP,
-
-                hsync_position: 0,
-            })
-            // Active-low sync pulses, active-high DE
-            .with_vsync_idle_level(Level::High)
-            .with_hsync_idle_level(Level::High)
-            .with_de_idle_level(Level::Low);
-
-        // The board wires the bus in reverse: GPIO15 is the blue LSB and
-        // GPIO0 the red MSB (see ESPHome's data_pins for this board).
-        let dpi = Dpi::new(LcdCam::new(lcd_cam).lcd, channel.split().1, config)
-            .unwrap()
-            .with_vsync(vsync)
-            .with_hsync(hsync)
-            .with_de(de)
-            .with_pclk(pclk)
-            // Blue
-            .with_data0(gpio15)
-            .with_data1(gpio14)
-            .with_data2(gpio13)
-            .with_data3(gpio12)
-            .with_data4(gpio11)
-            // Green
-            .with_data5(gpio10)
-            .with_data6(gpio9)
-            .with_data7(gpio8)
-            .with_data8(gpio7)
-            .with_data9(gpio6)
-            .with_data10(gpio5)
-            // Red
-            .with_data11(gpio4)
-            .with_data12(gpio3)
-            .with_data13(gpio2)
-            .with_data14(gpio1)
-            .with_data15(gpio0);
-
         // Let esp-hal configure the DMA channel and LCD by sending one frame,
         // then take over. The transfer is leaked so dropping it can't stop the
         // peripherals.
-        let transfer = dpi.send(false, BounceDma).map_err(|e| e.0).unwrap();
+        let transfer = p.dpi.send(false, BounceDma).map_err(|e| e.0).unwrap();
         while !transfer.is_done() {
             delay.delay_ms(1).await;
         }
@@ -630,7 +611,8 @@ impl Lcd {
 
         let lcd = Self(frame_buffer);
         let stack = singleton!(: Stack<{ 16 * 1024 }> = Stack::new()).expect("called once");
-        let second_core = CpuControl::new(cpu_ctrl)
+        let second_core = p
+            .cpu_ctrl
             .start_app_core(stack, move || {
                 // Interrupts are handled on the core that binds them.
                 start_refresh();
