@@ -1,14 +1,11 @@
 use crate::PortExpanderPin;
 use core::alloc::Layout;
-use core::future::Future;
+use core::cell::Cell;
 use core::mem;
-use core::pin::pin;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-use core::task::{Context, Waker};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
-use embedded_hal_async::delay::DelayNs;
 use esp_hal::dma::{DmaDescriptor, DmaTxBuffer, Owner, Preparation};
 use esp_hal::gpio::{Level, Output, OutputConfig};
 use esp_hal::interrupt::Priority;
@@ -16,9 +13,7 @@ use esp_hal::lcd_cam::LcdCam;
 use esp_hal::lcd_cam::lcd::dpi::{Config as DpiConfig, Dpi, Format, FrameTiming};
 use esp_hal::lcd_cam::lcd::{ClockMode, Phase, Polarity};
 use esp_hal::peripherals::{self, Interrupt};
-use esp_hal::system::{CpuControl, Stack};
 use esp_hal::time::Rate;
-use esp_hal::xtensa_lx::singleton;
 use esp_hal::{Blocking, handler, ram};
 
 // The LCD is refreshed from a frame buffer in PSRAM, which 64-byte cache lines
@@ -37,10 +32,11 @@ const PCLK_MHZ: Rate = Rate::from_mhz(10);
 
 pub struct Peripherals {
     dpi: Dpi<'static, Blocking>,
-    cpu_ctrl: CpuControl<'static>,
 }
 
-pub struct Lcd(&'static mut FrameBuffer);
+pub struct Lcd {
+    frame_buffer: &'static mut FrameBuffer,
+}
 
 impl Lcd {
     /// The panel's size in pixels.
@@ -60,7 +56,7 @@ impl Lcd {
 // falls behind anyway, the VSYNC interrupt restarts the LCD and the DMA from
 // the top, so an underrun only corrupts a single frame.
 
-type FrameBuffer = [[u16; WIDTH]; HEIGHT];
+type FrameBuffer = [[Cell<u16>; WIDTH]; HEIGHT];
 
 const WIDTH: usize = Lcd::DIMS.width as usize;
 const HEIGHT: usize = Lcd::DIMS.height as usize;
@@ -451,7 +447,6 @@ impl Peripherals {
         cs: PortExpanderPin<port_expander::mode::Input>,
         gpio41: peripherals::GPIO41<'static>,
         gpio48: peripherals::GPIO48<'static>,
-        cpu_ctrl: peripherals::CPU_CTRL<'static>,
     ) -> Self {
         let delay = esp_hal::delay::Delay::new();
 
@@ -548,29 +543,20 @@ impl Peripherals {
             .with_data14(gpio1)
             .with_data15(gpio0);
 
-        Self {
-            dpi,
-            cpu_ctrl: CpuControl::new(cpu_ctrl),
-        }
+        Self { dpi }
     }
 }
 
 impl Lcd {
-    /// Initialises the panel, then starts the second core, which refreshes it
-    /// and runs the future that `draw` returns for it. The panel shows colour
-    /// bars until the first drawing.
+    /// Allocates the PSRAM frame buffer (showing colour bars until the first
+    /// draw), starts continuous bounce-buffered DMA refresh, and binds the
+    /// `Priority3` refresh interrupts on the **calling core**.
     ///
-    /// The second core handles the refresh interrupts, which preempt the
-    /// drawing, so neither delays nor is delayed by the first core's tasks
-    /// and interrupts. The drawing is all that runs on that core, so instead
-    /// of an executor, it polls the future continuously: it should never
-    /// sleep for long. Once the future completes, the core only handles the
-    /// refresh interrupts.
-    pub async fn start<F: Future<Output = !>>(
-        mut p: Peripherals,
-        delay: &mut impl DelayNs,
-        draw: impl FnOnce(Lcd) -> F + Send + 'static,
-    ) {
+    /// The returned `Lcd` is `!Send + !Sync` so it stays on that core. To keep
+    /// panel refresh and drawing isolated from Core 0's tasks (such as network)
+    /// and interrupts, move `board.lcd` onto the second core via
+    /// [`Board::cpu_ctrl`](crate::Board::cpu_ctrl) and call `Lcd::new` there.
+    pub fn new(p: Peripherals) -> Self {
         // The frame buffer is too big for internal RAM, so it ends up in PSRAM.
         let frame_buffer = unsafe {
             let ptr = alloc::alloc::alloc_zeroed(Layout::new::<FrameBuffer>());
@@ -585,7 +571,7 @@ impl Lcd {
         ];
         for row in frame_buffer.iter_mut() {
             for (x, px) in row.iter_mut().enumerate() {
-                *px = BARS[x * BARS.len() / Self::DIMS.width as usize];
+                px.set(BARS[x * BARS.len() / Self::DIMS.width as usize]);
             }
         }
 
@@ -597,7 +583,7 @@ impl Lcd {
         // peripherals.
         let transfer = p.dpi.send(false, BounceDma).map_err(|e| e.0).unwrap();
         while !transfer.is_done() {
-            delay.delay_ms(1).await;
+            esp_hal::delay::Delay::new().delay_millis(1);
         }
         mem::forget(transfer);
 
@@ -609,22 +595,9 @@ impl Lcd {
             .out_conf0()
             .modify(|_, w| w.out_eof_mode().clear_bit());
 
-        let lcd = Self(frame_buffer);
-        let stack = singleton!(: Stack<{ 16 * 1024 }> = Stack::new()).expect("called once");
-        let second_core = p
-            .cpu_ctrl
-            .start_app_core(stack, move || {
-                // Interrupts are handled on the core that binds them.
-                start_refresh();
-                let mut drawing = pin!(draw(lcd));
-                let mut cx = Context::from_waker(Waker::noop());
-                loop {
-                    let core::task::Poll::Pending = drawing.as_mut().poll(&mut cx);
-                }
-            })
-            .unwrap();
-        // Dropping the guard would park the second core.
-        mem::forget(second_core);
+        start_refresh();
+
+        Self { frame_buffer }
     }
 
     /// How many frames were started over since boot, because refreshing the
@@ -669,10 +642,10 @@ impl DrawTarget for Lcd {
         pixels
             .into_iter()
             .flat_map(|Pixel(point, color)| {
-                *self
-                    .0
-                    .get_mut(point.y as usize)?
-                    .get_mut(point.x as usize)? = u16::from_ne_bytes(color.to_ne_bytes());
+                self.frame_buffer
+                    .get(point.y as usize)?
+                    .get(point.x as usize)?
+                    .set(u16::from_ne_bytes(color.to_ne_bytes()));
                 Some(())
             })
             .last();
@@ -695,9 +668,9 @@ impl DrawTarget for Lcd {
         let y0 = area.top_left.y as usize;
         let width = area.size.width as usize;
         let mut colors = colors.into_iter();
-        for row in &mut self.0[y0..y0 + area.size.height as usize] {
-            for (px, color) in row[x0..x0 + width].iter_mut().zip(&mut colors) {
-                *px = color.into_storage();
+        for row in &self.frame_buffer[y0..y0 + area.size.height as usize] {
+            for (px, color) in row[x0..x0 + width].iter().zip(&mut colors) {
+                px.set(color.into_storage());
             }
         }
         Ok(())
@@ -712,8 +685,8 @@ impl DrawTarget for Lcd {
         let y0 = area.top_left.y as usize;
         let width = area.size.width as usize;
         let raw = color.into_storage();
-        for row in &mut self.0[y0..y0 + area.size.height as usize] {
-            row[x0..x0 + width].fill(raw);
+        for row in &self.frame_buffer[y0..y0 + area.size.height as usize] {
+            row[x0..x0 + width].iter().for_each(|p| p.set(raw));
         }
         Ok(())
     }

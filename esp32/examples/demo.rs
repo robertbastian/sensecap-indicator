@@ -46,6 +46,7 @@ use esp_radio::wifi::sta::StationConfig;
 use esp_radio::wifi::{
     AuthenticationMethodConfig, Config as WifiConfig, ControllerConfig, Interface, WifiController,
 };
+use esp_rtos::embassy::Executor;
 use sensecap_indicator_esp32::touch::Touches;
 use sensecap_indicator_esp32::{Backlight, Button, Clock, Lcd, Rp2040, Touch};
 
@@ -100,12 +101,19 @@ async fn main(spawner: Spawner) {
         log::info!("WIFI_SSID not set; skipping Wi-Fi demo");
     }
 
-    Lcd::start(board.lcd, &mut Delay, move |lcd| {
-        ui_task(lcd, board.button, board.clock)
-    })
-    .await;
+    esp_rtos::start_second_core(
+        board.cpu_ctrl,
+        singleton!(: esp_hal::system::Stack<16384> = esp_hal::system::Stack::new()).unwrap(),
+        move || {
+            let executor = singleton!(: Executor = Executor::new()).unwrap();
+            executor.run(|spawner| {
+                spawner.spawn(ui_task(Lcd::new(board.lcd), board.button, board.clock).unwrap());
+            });
+        },
+    );
 }
 
+#[embassy_executor::task]
 async fn ui_task(mut lcd: Lcd, mut button: Button, clock: &'static Clock) -> ! {
     const COLORS: [Rgb565; 4] = [
         Rgb565::CSS_NAVY,

@@ -41,6 +41,8 @@ type PortExpanderPin<'a, 'b, M> = port_expander::Pin<
 pub struct Board {
     /// For a scheduler, e.g. `esp_rtos::start`.
     pub timg0: esp_hal::peripherals::TIMG0<'static>,
+    /// The second CPU core, e.g. for driving [`Lcd`] on its own core.
+    pub cpu_ctrl: esp_hal::peripherals::CPU_CTRL<'static>,
     /// The crypto accelerators, e.g. for TLS.
     pub sha: esp_hal::peripherals::SHA<'static>,
     pub rsa: esp_hal::peripherals::RSA<'static>,
@@ -108,6 +110,7 @@ pub fn init() -> Board {
 
     Board {
         timg0: peripherals.TIMG0,
+        cpu_ctrl: peripherals.CPU_CTRL,
         sha: peripherals.SHA,
         rsa: peripherals.RSA,
         aes: peripherals.AES,
@@ -140,7 +143,6 @@ pub fn init() -> Board {
             px.io0_4,
             peripherals.GPIO41,
             peripherals.GPIO48,
-            peripherals.CPU_CTRL,
         ),
         touch: touch::Peripherals {
             i2c,
