@@ -50,3 +50,16 @@ panic = "abort"
 debug = true
 lto = true
 codegen-units = 1
+
+[patch.crates-io]
+esp-alloc = { path = "../../esp-hal/esp-alloc" }
+esp-config = { path = "../../esp-hal/esp-config" }
+esp-hal = { path = "../../esp-hal/esp-hal" }
+esp-hal-procmacros = { path = "../../esp-hal/esp-hal-procmacros" }
+esp-metadata-generated = { path = "../../esp-hal/esp-metadata-generated" }
+esp-riscv-rt = { path = "../../esp-hal/esp-riscv-rt" }
+esp-rom-sys = { path = "../../esp-hal/esp-rom-sys" }
+esp-sync = { path = "../../esp-hal/esp-sync" }
+xtensa-lx = { path = "../../esp-hal/xtensa-lx" }
+xtensa-lx-rt = { path = "../../esp-hal/xtensa-lx-rt" }
+xtensa-lx-rt-proc-macros = { path = "../../esp-hal/xtensa-lx-rt-proc-macros" }
