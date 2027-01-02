@@ -165,8 +165,6 @@ static FRAME_BUFFER: AtomicPtr<u16> = AtomicPtr::new(core::ptr::null_mut());
 static NEXT_LINE: AtomicUsize = AtomicUsize::new(0);
 /// EOF interrupts since the last VSYNC.
 static EOFS: AtomicUsize = AtomicUsize::new(0);
-/// Frames started over because the DMA didn't keep up.
-static RESTARTS: AtomicUsize = AtomicUsize::new(0);
 
 #[inline(always)]
 fn ring() -> *mut DmaDescriptor {
@@ -327,7 +325,6 @@ fn on_vsync() {
         .lc_dma_int_clr()
         .write(|w| w.lcd_vsync_int_clr().set_bit());
     if EOFS.swap(0, Ordering::Relaxed) != BOUNCES_PER_FRAME {
-        RESTARTS.fetch_add(1, Ordering::Relaxed);
         start();
     }
 }
@@ -710,12 +707,6 @@ impl Lcd {
         start_refresh(dma_ch);
 
         Ok(Self { frame_buffer })
-    }
-
-    /// How many frames were started over since boot, because refreshing the
-    /// panel fell behind.
-    pub fn restarts() -> usize {
-        RESTARTS.load(Ordering::Relaxed)
     }
 }
 
