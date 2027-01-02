@@ -1,20 +1,19 @@
+mod dpi_bounce;
+
+use self::dpi_bounce::DpiBounceTransfer;
 use crate::PortExpanderPin;
 use core::cell::Cell;
-use core::mem;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
-use esp_hal::dma::{DmaDescriptor, DmaTxBuffer, Owner, Preparation};
 use esp_hal::gpio::{Level, NoPin, Output, OutputConfig};
 use esp_hal::interrupt::Priority;
 use esp_hal::lcd_cam::lcd::dpi::{Config as DpiConfig, Dpi, Format, FrameTiming};
 use esp_hal::lcd_cam::lcd::{ClockMode, Phase, Polarity};
 use esp_hal::lcd_cam::{LcdCam, LcdDmaTxChannel};
-use esp_hal::peripherals::{self, Interrupt};
+use esp_hal::peripherals;
 use esp_hal::time::Rate;
-use esp_hal::{handler, ram};
 use st7701::{St7701, UnwrapPin, sequences};
 
 pub use esp_hal::lcd_cam::lcd::dpi::ConfigError;
@@ -96,6 +95,7 @@ pub struct Peripherals {
 
 pub struct Lcd {
     frame_buffer: &'static Frame,
+    _transfer: DpiBounceTransfer,
 }
 
 impl Lcd {
@@ -103,232 +103,11 @@ impl Lcd {
     pub const DIMS: Size = Size::new_equal(480);
 }
 
-// Refresh
-//
-// The ST7701S has no frame memory in RGB mode, so the whole frame has to be
-// sent continuously. The frame buffer is in PSRAM, which shares its bus with
-// flash, and a DMA reading it directly competes with drawing and can fall
-// behind. So, like ESP-IDF's RGB panel driver, the GDMA loops over two bounce
-// buffers in internal RAM instead, and its EOF interrupt copies the next lines
-// of the frame buffer into whichever one it has just finished. The interrupt
-// reads the frame buffer through the same cache that drawing writes to, so
-// drawing needs no write-back and never has to stop the panel. If the DMA
-// falls behind anyway, the VSYNC interrupt restarts the LCD and the DMA from
-// the top, so an underrun only corrupts a single frame.
-
 pub(crate) type Line = [Cell<u16>; WIDTH];
 pub(crate) type Frame = [Line; HEIGHT];
 
 const WIDTH: usize = Lcd::DIMS.width as usize;
 const HEIGHT: usize = Lcd::DIMS.height as usize;
-
-/// Lines per bounce buffer. The interrupt has as long as the panel takes to
-/// show them (~1.1 ms) to refill the other one.
-const BOUNCE_LINES: usize = 20;
-const BOUNCE_PIXELS: usize = BOUNCE_LINES * WIDTH;
-/// Bounce buffers sent per frame, each ending with an EOF interrupt. Even, so
-/// that every frame starts with the first bounce buffer.
-const BOUNCES_PER_FRAME: usize = HEIGHT / BOUNCE_LINES;
-const _: () = assert!(HEIGHT.is_multiple_of(BOUNCE_LINES) && BOUNCES_PER_FRAME.is_multiple_of(2));
-
-/// Size of one DMA descriptor's chunk, at most 4095.
-const DMA_CHUNK_SIZE: usize = 3200;
-const CHUNKS_PER_BOUNCE: usize = BOUNCE_PIXELS * 2 / DMA_CHUNK_SIZE;
-const _: () = assert!((BOUNCE_PIXELS * 2).is_multiple_of(DMA_CHUNK_SIZE));
-
-/// `DmaPeripheral::LCD_CAM` selector value in `DMA.ch(i).out_peri_sel` on ESP32-S3.
-const LCD_CAM_PERI_SEL: u8 = 5;
-const DMA_OUT_INTERRUPTS: [Interrupt; 5] = [
-    Interrupt::DMA_OUT_CH0,
-    Interrupt::DMA_OUT_CH1,
-    Interrupt::DMA_OUT_CH2,
-    Interrupt::DMA_OUT_CH3,
-    Interrupt::DMA_OUT_CH4,
-];
-
-/// GDMA channel connected to `LCD_CAM`, discovered after `Dpi::new`.
-static DMA_CH: AtomicUsize = AtomicUsize::new(0);
-
-#[repr(C, align(4))]
-struct BounceBuffer([u16; BOUNCE_PIXELS]);
-
-static mut BOUNCE_BUFFERS: [BounceBuffer; 2] = [
-    BounceBuffer([0; BOUNCE_PIXELS]),
-    BounceBuffer([0; BOUNCE_PIXELS]),
-];
-/// Loops over both bounce buffers.
-static mut RING_DESCRIPTORS: [DmaDescriptor; 2 * CHUNKS_PER_BOUNCE] =
-    [DmaDescriptor::EMPTY; 2 * CHUNKS_PER_BOUNCE];
-
-/// The frame buffer, for the interrupts.
-static FRAME_BUFFER: AtomicPtr<u16> = AtomicPtr::new(core::ptr::null_mut());
-/// The frame buffer line that the next refill copies from.
-static NEXT_LINE: AtomicUsize = AtomicUsize::new(0);
-/// EOF interrupts since the last VSYNC.
-static EOFS: AtomicUsize = AtomicUsize::new(0);
-
-#[inline(always)]
-fn ring() -> *mut DmaDescriptor {
-    core::ptr::addr_of_mut!(RING_DESCRIPTORS) as *mut DmaDescriptor
-}
-
-#[inline(always)]
-fn bounce_buffer(i: usize) -> *mut u16 {
-    unsafe { core::ptr::addr_of_mut!(BOUNCE_BUFFERS[i].0) as *mut u16 }
-}
-
-/// Must only be called once, before the DMA uses the descriptors.
-unsafe fn init_descriptors() {
-    let ring = ring();
-    let count = 2 * CHUNKS_PER_BOUNCE;
-    for i in 0..count {
-        unsafe {
-            let d = &mut *ring.add(i);
-            let chunk = i % CHUNKS_PER_BOUNCE;
-            d.buffer =
-                (bounce_buffer(i / CHUNKS_PER_BOUNCE) as *mut u8).add(chunk * DMA_CHUNK_SIZE);
-            d.set_size(DMA_CHUNK_SIZE);
-            d.set_length(DMA_CHUNK_SIZE);
-            // The EOF interrupt marks the end of each bounce buffer.
-            d.set_suc_eof(chunk == CHUNKS_PER_BOUNCE - 1);
-            d.set_owner(Owner::Dma);
-            d.next = ring.add((i + 1) % count);
-        }
-    }
-}
-
-/// The ring, for esp-hal to configure the DMA with.
-struct BounceDma;
-
-unsafe impl DmaTxBuffer for BounceDma {
-    type View = Self;
-    type Final = Self;
-
-    fn prepare(&mut self) -> Preparation {
-        Preparation {
-            start: ring(),
-            accesses_psram: false,
-            burst_align: None,
-            // The descriptors loop without resetting the owner bit, so the
-            // DMA must not check it.
-            check_owner: Some(false),
-            auto_write_back: false,
-        }
-    }
-
-    fn into_view(self) -> Self::View {
-        self
-    }
-
-    fn from_view(view: Self::View) -> Self {
-        view
-    }
-}
-
-#[inline(always)]
-fn spin(iterations: u32) {
-    for _ in 0..iterations {
-        core::hint::spin_loop();
-    }
-}
-
-unsafe extern "C" {
-    /// Starts loading `size` bytes from `addr` into the data cache, in the
-    /// background. `order` 0 loads them in ascending order.
-    fn Cache_Start_DCache_Preload(addr: u32, size: u32, order: u32) -> u32;
-    /// Non-zero once the last preload has finished.
-    fn Cache_DCache_Preload_Done() -> u32;
-}
-
-/// Copies the next lines of the frame buffer into bounce buffer `i`, then
-/// has the cache load the lines after them while the panel shows these, so
-/// that the next copy mostly reads from the cache (as ESP-IDF does).
-#[inline(always)]
-fn fill_bounce_buffer(i: usize) {
-    let frame_buffer = FRAME_BUFFER.load(Ordering::Relaxed);
-    let line = NEXT_LINE.load(Ordering::Relaxed);
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            frame_buffer.add(line * WIDTH),
-            bounce_buffer(i),
-            BOUNCE_PIXELS,
-        );
-    }
-    let next = (line + BOUNCE_LINES) % HEIGHT;
-    NEXT_LINE.store(next, Ordering::Relaxed);
-    unsafe {
-        if Cache_DCache_Preload_Done() != 0 {
-            Cache_Start_DCache_Preload(
-                frame_buffer.add(next * WIDTH) as u32,
-                (BOUNCE_PIXELS * 2) as u32,
-                0,
-            );
-        }
-    }
-}
-
-/// Starts sending frames continuously from the top of the frame buffer, in
-/// the order ESP-IDF uses: reset the LCD, its FIFO and the DMA, fill both
-/// bounce buffers, start the DMA, give it a moment to fill the LCD FIFO, then
-/// start the LCD.
-#[ram]
-fn start() {
-    let lcd = peripherals::LCD_CAM::regs();
-    let ch = peripherals::DMA::regs().ch(DMA_CH.load(Ordering::Relaxed));
-    lcd.lcd_user().modify(|_, w| w.lcd_start().clear_bit());
-    lcd.lcd_user().modify(|_, w| w.lcd_reset().set_bit());
-    lcd.lcd_misc().modify(|_, w| w.lcd_afifo_reset().set_bit());
-
-    // Stop and reset the DMA channel (keeps its configuration).
-    ch.out_link().modify(|_, w| w.outlink_stop().set_bit());
-    ch.out_conf0().modify(|_, w| w.out_rst().set_bit());
-    ch.out_conf0().modify(|_, w| w.out_rst().clear_bit());
-
-    NEXT_LINE.store(0, Ordering::Relaxed);
-    EOFS.store(0, Ordering::Relaxed);
-    fill_bounce_buffer(0);
-    fill_bounce_buffer(1);
-
-    ch.out_link()
-        .modify(|_, w| unsafe { w.outlink_addr().bits(ring() as u32) });
-    ch.out_link().modify(|_, w| w.outlink_start().set_bit());
-
-    // ~1 µs for the DMA to pass data into the LCD FIFO.
-    spin(240);
-
-    lcd.lcd_misc()
-        .modify(|_, w| w.lcd_next_frame_en().set_bit());
-    lcd.lcd_user().modify(|_, w| {
-        w.lcd_update().set_bit();
-        w.lcd_start().set_bit()
-    });
-}
-
-/// GDMA EOF interrupt: the DMA has read a bounce buffer, refill it.
-#[handler(priority = Priority::Priority3)]
-#[ram]
-fn on_bounce_buffer_done() {
-    peripherals::DMA::regs()
-        .ch(DMA_CH.load(Ordering::Relaxed))
-        .out_int()
-        .clr()
-        .write(|w| w.out_eof().clear_bit_by_one());
-    let eofs = EOFS.fetch_add(1, Ordering::Relaxed);
-    fill_bounce_buffer(eofs % 2);
-}
-
-/// LCD VSYNC interrupt: if the DMA didn't keep up with the last frame, start
-/// over from the top.
-#[handler(priority = Priority::Priority3)]
-#[ram]
-fn on_vsync() {
-    peripherals::LCD_CAM::regs()
-        .lc_dma_int_clr()
-        .write(|w| w.lcd_vsync_int_clr().set_bit());
-    if EOFS.swap(0, Ordering::Relaxed) != BOUNCES_PER_FRAME {
-        start();
-    }
-}
 
 impl Peripherals {
     #[allow(clippy::too_many_arguments)]
@@ -508,64 +287,15 @@ impl Lcd {
         let lines: &'static [Line] = lines.write_filled(test_line);
         let frame_buffer: &'static Frame = lines.try_into().unwrap();
 
-        FRAME_BUFFER.store(
-            frame_buffer.as_ptr().cast::<u16>().cast_mut(),
-            Ordering::Relaxed,
-        );
-        unsafe { init_descriptors() };
+        let _transfer = DpiBounceTransfer::start(dpi, frame_buffer, Priority::Priority3)
+            .map_err(|e| e.0)
+            .unwrap();
 
-        let dma_ch = (0..DMA_OUT_INTERRUPTS.len())
-            .find(|&i| {
-                peripherals::DMA::regs()
-                    .ch(i)
-                    .out_peri_sel()
-                    .read()
-                    .peri_out_sel()
-                    .bits()
-                    == LCD_CAM_PERI_SEL
-            })
-            .expect("no GDMA TX channel connected to LCD_CAM");
-        DMA_CH.store(dma_ch, Ordering::Relaxed);
-
-        // Let esp-hal configure the DMA channel and LCD by sending one frame,
-        // then take over. The transfer is leaked so dropping it can't stop the
-        // peripherals.
-        let transfer = dpi.send(false, BounceDma).map_err(|e| e.0).unwrap();
-        while !transfer.is_done() {
-            esp_hal::delay::Delay::new().delay_millis(1);
-        }
-        mem::forget(transfer);
-
-        // EOF as soon as the DMA has read a bounce buffer, rather than once
-        // the LCD has taken the data, so that the refill starts as early as
-        // possible.
-        peripherals::DMA::regs()
-            .ch(dma_ch)
-            .out_conf0()
-            .modify(|_, w| w.out_eof_mode().clear_bit());
-
-        start_refresh(dma_ch);
-
-        Ok(Self { frame_buffer })
+        Ok(Self {
+            frame_buffer,
+            _transfer,
+        })
     }
-}
-
-/// Starts refreshing the panel, with the refresh interrupts on the calling
-/// core.
-fn start_refresh(dma_ch: usize) {
-    esp_hal::interrupt::bind_handler(DMA_OUT_INTERRUPTS[dma_ch], on_bounce_buffer_done);
-    esp_hal::interrupt::bind_handler(Interrupt::LCD_CAM, on_vsync);
-    start();
-    // A refill missed between starting and enabling the interrupts only makes
-    // the first VSYNC start over.
-    let ch = peripherals::DMA::regs().ch(dma_ch);
-    ch.out_int().clr().write(|w| w.out_eof().clear_bit_by_one());
-    ch.out_int().ena().modify(|_, w| w.out_eof().set_bit());
-    let lcd = peripherals::LCD_CAM::regs();
-    lcd.lc_dma_int_clr()
-        .write(|w| w.lcd_vsync_int_clr().set_bit());
-    lcd.lc_dma_int_ena()
-        .modify(|_, w| w.lcd_vsync_int_ena().set_bit());
 }
 
 impl OriginDimensions for Lcd {
