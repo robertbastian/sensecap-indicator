@@ -12,6 +12,7 @@ use esp_hal::peripherals;
 pub mod backlight;
 mod button;
 mod clock;
+pub mod dma_bounce;
 pub mod lcd;
 pub mod rp2040;
 pub mod touch;

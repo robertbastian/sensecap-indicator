@@ -1,12 +1,14 @@
-mod dpi_bounce;
+pub mod dpi_bounce;
 
-use self::dpi_bounce::DpiBounceTransfer;
+use self::dpi_bounce::DpiBounceExt;
 use crate::PortExpanderPin;
+use crate::dma_bounce::{DmaBounceTransfer, dma_bounce_buffer, dma_bounce_source};
 use core::cell::Cell;
 use core::mem::MaybeUninit;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
+use esp_hal::Blocking;
 use esp_hal::gpio::{Level, NoPin, Output, OutputConfig};
 use esp_hal::interrupt::Priority;
 use esp_hal::lcd_cam::lcd::dpi::{Config as DpiConfig, Dpi, Format, FrameTiming};
@@ -95,7 +97,7 @@ pub struct Peripherals {
 
 pub struct Lcd {
     frame_buffer: &'static Frame,
-    _transfer: DpiBounceTransfer,
+    _transfer: DmaBounceTransfer<Dpi<'static, Blocking>, &'static Frame>,
 }
 
 impl Lcd {
@@ -108,6 +110,11 @@ pub(crate) type Frame = [Line; HEIGHT];
 
 const WIDTH: usize = Lcd::DIMS.width as usize;
 const HEIGHT: usize = Lcd::DIMS.height as usize;
+
+/// Lines per bounce half. The interrupt has as long as the panel takes to show
+/// them (~0.7 ms) to refill the other half.
+const BOUNCE_LINES: usize = 20;
+const _: () = assert!(HEIGHT.is_multiple_of(BOUNCE_LINES));
 
 impl Peripherals {
     #[allow(clippy::too_many_arguments)]
@@ -277,6 +284,26 @@ impl Lcd {
             .with_data14(p.gpio1)
             .with_data15(p.gpio0);
 
+        // EOF as soon as the DMA has read a bounce buffer, rather than once
+        // the LCD has taken the data, so that the refill starts as early as
+        // possible.
+        const LCD_CAM_PERI_SEL: u8 = 5;
+        let dma_ch = (0..5)
+            .find(|&i| {
+                peripherals::DMA::regs()
+                    .ch(i)
+                    .out_peri_sel()
+                    .read()
+                    .peri_out_sel()
+                    .bits()
+                    == LCD_CAM_PERI_SEL
+            })
+            .expect("no GDMA TX channel connected to LCD_CAM");
+        peripherals::DMA::regs()
+            .ch(dma_ch)
+            .out_conf0()
+            .modify(|_, w| w.out_eof_mode().clear_bit());
+
         // Colour bars until the first real redraw, so a working panel is
         // visible immediately.
         const BARS: [u16; 8] = [
@@ -287,9 +314,51 @@ impl Lcd {
         let lines: &'static [Line] = lines.write_filled(test_line);
         let frame_buffer: &'static Frame = lines.try_into().unwrap();
 
-        let _transfer = DpiBounceTransfer::start(dpi, frame_buffer, Priority::Priority3)
-            .map_err(|e| e.0)
-            .unwrap();
+        let buf = dma_bounce_buffer!(2 * BOUNCE_LINES * size_of::<Line>());
+        let source = dma_bounce_source!(
+            Dpi<'static, Blocking>,
+            Priority::Priority3,
+            size_of::<Frame>(),
+            frame_buffer,
+            |frame_buffer: &mut &'static Frame, offset, dst| {
+                let pixels = frame_buffer.as_flattened();
+                let dst = dst.as_chunks_mut::<2>().0;
+                let start = offset / 2;
+                let src = pixels.get(start..).unwrap_or_default();
+
+                for (dst_px, src_px) in dst.iter_mut().zip(src) {
+                    *dst_px = src_px.get().to_ne_bytes();
+                }
+
+                // Pull the next bounce batch from PSRAM into DCache in the
+                // background while the panel scans out the current bounce
+                // (~0.7 ms), so the next interrupt's copy hits L1 cache.
+                let next_start = (start + dst.len()) % pixels.len();
+                let next_src = core::ptr::slice_from_raw_parts(
+                    pixels.as_ptr().wrapping_add(next_start),
+                    dst.len(),
+                );
+                unsafe {
+                    unsafe extern "C" {
+                        /// Starts loading `size` bytes from `addr` into the data
+                        /// cache, in the background. `order` 0 loads them in
+                        /// ascending order.
+                        fn Cache_Start_DCache_Preload(addr: u32, size: u32, order: u32) -> u32;
+                        /// Non-zero once the last preload has finished.
+                        fn Cache_DCache_Preload_Done() -> u32;
+                    }
+                    if Cache_DCache_Preload_Done() != 0 {
+                        Cache_Start_DCache_Preload(
+                            next_src.cast::<u8>() as u32,
+                            (next_src.len() * size_of::<u16>()) as u32,
+                            0,
+                        );
+                    }
+                }
+            }
+        );
+
+        let _transfer = dpi.send_bounced(buf, source).map_err(|e| e.0).unwrap();
 
         Ok(Self {
             frame_buffer,
