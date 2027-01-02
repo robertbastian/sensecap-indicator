@@ -338,23 +338,7 @@ impl Lcd {
                     pixels.as_ptr().wrapping_add(next_start),
                     dst.len(),
                 );
-                unsafe {
-                    unsafe extern "C" {
-                        /// Starts loading `size` bytes from `addr` into the data
-                        /// cache, in the background. `order` 0 loads them in
-                        /// ascending order.
-                        fn Cache_Start_DCache_Preload(addr: u32, size: u32, order: u32) -> u32;
-                        /// Non-zero once the last preload has finished.
-                        fn Cache_DCache_Preload_Done() -> u32;
-                    }
-                    if Cache_DCache_Preload_Done() != 0 {
-                        Cache_Start_DCache_Preload(
-                            next_src.cast::<u8>() as u32,
-                            (next_src.len() * size_of::<u16>()) as u32,
-                            0,
-                        );
-                    }
-                }
+                esp_hal::psram::preload(next_src);
             }
         );
 
