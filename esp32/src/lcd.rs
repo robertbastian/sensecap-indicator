@@ -9,11 +9,12 @@ use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use esp_hal::Blocking;
+use esp_hal::dma::OutEofMode;
 use esp_hal::gpio::{Level, NoPin, Output, OutputConfig};
 use esp_hal::interrupt::Priority;
 use esp_hal::lcd_cam::lcd::dpi::{Config as DpiConfig, Dpi, Format, FrameTiming};
 use esp_hal::lcd_cam::lcd::{ClockMode, Phase, Polarity};
-use esp_hal::lcd_cam::{LcdCam, LcdDmaTxChannel};
+use esp_hal::lcd_cam::{DmaConfig, LcdCam, LcdDmaTxChannel};
 use esp_hal::peripherals;
 use esp_hal::time::Rate;
 use st7701::{St7701, UnwrapPin, sequences};
@@ -257,7 +258,7 @@ impl Lcd {
             .with_hsync_idle_level(Level::High)
             .with_de_idle_level(Level::Low);
 
-        let dpi = Dpi::new(LcdCam::new(p.lcd_cam).lcd, channel, dpi_config)?
+        let mut dpi = Dpi::new(LcdCam::new(p.lcd_cam).lcd, channel, dpi_config)?
             .with_vsync(p.vsync)
             .with_hsync(p.hsync)
             .with_de(p.de)
@@ -287,22 +288,8 @@ impl Lcd {
         // EOF as soon as the DMA has read a bounce buffer, rather than once
         // the LCD has taken the data, so that the refill starts as early as
         // possible.
-        const LCD_CAM_PERI_SEL: u8 = 5;
-        let dma_ch = (0..5)
-            .find(|&i| {
-                peripherals::DMA::regs()
-                    .ch(i)
-                    .out_peri_sel()
-                    .read()
-                    .peri_out_sel()
-                    .bits()
-                    == LCD_CAM_PERI_SEL
-            })
-            .expect("no GDMA TX channel connected to LCD_CAM");
-        peripherals::DMA::regs()
-            .ch(dma_ch)
-            .out_conf0()
-            .modify(|_, w| w.out_eof_mode().clear_bit());
+        dpi.apply_dma_config(&DmaConfig::default().with_out_eof_mode(OutEofMode::MemoryRead))
+            .unwrap();
 
         // Colour bars until the first real redraw, so a working panel is
         // visible immediately.
