@@ -180,19 +180,8 @@ pub fn init(r: Resources) -> Board {
     // `MaybeUninit` needs no initialization.
     let frame_buffer = unsafe { &mut *frame_ptr };
 
-    let psram = {
-        let size = psram.len();
-        let heap_bottom = psram.as_mut_ptr().cast::<u8>();
-        // SAFETY: `region` is valid for `'static` and exclusively owned via
-        // `&'static mut`, and `size` is read before `as_mut_ptr()`.
-        unsafe {
-            esp_alloc::HeapRegion::new(
-                heap_bottom,
-                size,
-                esp_alloc::MemoryCapability::External.into(),
-            )
-        }
-    };
+    let psram =
+        esp_alloc::HeapRegion::from_slice(psram, esp_alloc::MemoryCapability::External.into());
 
     let mut i2c = I2c::new(
         r.i2c0,

@@ -63,7 +63,7 @@ async fn main(spawner: Spawner) {
     let board =
         sensecap_indicator_esp32::init(sensecap_indicator_esp32::take_resources!(peripherals));
 
-    unsafe { esp_alloc::HEAP.add_region(board.psram) };
+    esp_alloc::HEAP.add_region(board.psram);
     esp_alloc::heap_allocator!(#[esp_hal::ram(reclaimed)] size: 64 * 1024);
 
     esp_rtos::start(TimerGroup::new(peripherals.TIMG0).timer0);
