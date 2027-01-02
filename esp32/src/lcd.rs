@@ -1,16 +1,11 @@
-pub mod dpi_bounce;
-
-use self::dpi_bounce::DpiBounceExt;
 use crate::PortExpanderPin;
-use crate::dma_bounce::{DmaBounceTransfer, dma_bounce_source};
 use core::cell::Cell;
 use core::mem::MaybeUninit;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use esp_hal::Blocking;
-use esp_hal::dma::OutEofMode;
-use esp_hal::dma_bounce_buffer;
+use esp_hal::dma::{DmaBounceTransfer, OutEofMode};
 use esp_hal::gpio::{Level, NoPin, Output, OutputConfig};
 use esp_hal::interrupt::Priority;
 use esp_hal::lcd_cam::lcd::dpi::{Config as DpiConfig, Dpi, Format, FrameTiming};
@@ -18,6 +13,7 @@ use esp_hal::lcd_cam::lcd::{ClockMode, Phase, Polarity};
 use esp_hal::lcd_cam::{DmaConfig, LcdCam, LcdDmaTxChannel};
 use esp_hal::peripherals;
 use esp_hal::time::Rate;
+use esp_hal::{dma_bounce_buffer, dma_bounce_source};
 use st7701::{St7701, UnwrapPin, sequences};
 
 pub use esp_hal::lcd_cam::lcd::dpi::ConfigError;
