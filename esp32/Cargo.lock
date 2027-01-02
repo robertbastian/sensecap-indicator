@@ -1699,7 +1699,7 @@ dependencies = [
 
 [[package]]
 name = "sensecap-indicator-esp32"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "embassy-executor",
  "embassy-futures",

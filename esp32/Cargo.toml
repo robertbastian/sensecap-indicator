@@ -1,6 +1,6 @@
 [package]
 name = "sensecap-indicator-esp32"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 description = "Board support for the SenseCAP Indicator D1 (ESP32-S3)"
 license = "MIT"

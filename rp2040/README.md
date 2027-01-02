@@ -8,6 +8,7 @@ Provides high-level access to:
 - **Buzzer** (`Buzzer`, PWM-driven)
 - **microSD card** (`SdCard`, `embedded-sdmmc`)
 - **Grove ADC** (`GroveAdc`, A0/A1)
+- **USB** (`Usb`, CDC serial port with 1200-baud touch and Pico SDK `picotool` bootloader reset)
 
 ## Building the demo
 
