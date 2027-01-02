@@ -1,8 +1,8 @@
 //! DPI-specific bounce target glue for [`crate::dma_bounce`].
 
-use crate::dma_bounce::{DmaBounceBuf, DmaBounceSource, DmaBounceTarget, DmaBounceTransfer};
+use crate::dma_bounce::{DmaBounceSource, DmaBounceTarget, DmaBounceTransfer};
 use esp_hal::Blocking;
-use esp_hal::dma::{DmaError, DmaTxInterrupt};
+use esp_hal::dma::{DmaBounceBuf, DmaError, DmaTxInterrupt};
 use esp_hal::interrupt::{DEFAULT_INTERRUPT_HANDLER, InterruptHandler};
 use esp_hal::lcd_cam::lcd::dpi::{Dpi, DpiInterrupt, DpiTransfer};
 
