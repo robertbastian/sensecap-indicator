@@ -115,8 +115,9 @@ async fn main(spawner: Spawner) {
         singleton!(: esp_hal::system::Stack<16384> = esp_hal::system::Stack::new()).unwrap(),
         move || {
             let executor = singleton!(: Executor = Executor::new()).unwrap();
-            executor.run(|spawner| {
-                spawner.spawn(ui_task(Lcd::new(board.lcd), board.button, clock).unwrap());
+            let lcd = Lcd::new(board.lcd, peripherals.DMA_CH1, Default::default()).unwrap();
+            executor.run(move |spawner| {
+                spawner.spawn(ui_task(lcd, board.button, clock).unwrap());
             });
         },
     );

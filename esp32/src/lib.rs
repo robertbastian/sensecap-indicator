@@ -37,7 +37,6 @@ pub struct Resources {
     pub psram: peripherals::PSRAM<'static>,
     pub i2c0: peripherals::I2C0<'static>,
     pub uart1: peripherals::UART1<'static>,
-    pub dma_ch2: peripherals::DMA_CH2<'static>,
     pub lcd_cam: peripherals::LCD_CAM<'static>,
     pub ledc: peripherals::LEDC<'static>,
     pub gpio0: peripherals::GPIO0<'static>,
@@ -81,7 +80,6 @@ macro_rules! take_resources {
             psram: $p.PSRAM,
             i2c0: $p.I2C0,
             uart1: $p.UART1,
-            dma_ch2: $p.DMA_CH2,
             lcd_cam: $p.LCD_CAM,
             ledc: $p.LEDC,
             gpio0: $p.GPIO0,
@@ -228,8 +226,7 @@ pub fn init(r: Resources) -> Board {
             tx: r.gpio19,
         },
         lcd: lcd::Peripherals::new(
-            frame_buffer, // CH0 used by network stack
-            r.dma_ch2,
+            frame_buffer,
             r.lcd_cam,
             r.gpio0,
             r.gpio1,
